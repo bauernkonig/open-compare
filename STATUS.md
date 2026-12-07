@@ -1,0 +1,59 @@
+# Status note — resume point
+
+Last updated: 2026-12-07. Session goal was backend-first scaffold; that is done and committed (`18d897b`).
+
+## Project
+
+Go document-compare tool for legal professionals. Compare .docx/.pdf (any combination), report changes, emit tracked-changes .docx. Backend first, GUI later. Plan decisions locked in earlier conversation:
+
+- Diff engines: `structural` (default, formatting-aware) + `text`, pluggable via `diff.Strategy`
+- Hybrid extraction: pure Go for docx/odt-class, LibreOffice headless sidecar for legacy `.doc` + optional PDF fidelity
+- Output priority: tracked changes (real `w:ins`/`w:del`), static redline deferred
+- GUI later, likely Wails; do not block backend on it
+
+## Current state
+
+All tests pass, `go vet` clean, `gofmt` clean. Committed.
+
+| Piece | State |
+|---|---|
+| `internal/model` | done — Document/Block/Run/ChangeSet/Op |
+| `internal/extract/docx.go` | done — stdlib OOXML parser, runs+formatting+style, skips pre-existing w:del content |
+| `internal/extract/pdf.go` | done — pdftotext sidecar, blank-line paragraph split + single-newline fallback |
+| `internal/extract/odt.go`, `legacy.go` | stubs — `ErrNotImplemented`, need LibreOffice headless |
+| `internal/diff` | done — prefix/suffix trim + LCS DP (25M-cell cap), greedy best-similarity modify pairing (Dice coefficient, threshold 0.35), ops emitted in right-doc order, cross-format auto-downgrade to text matching |
+| `internal/report` | done — console text report |
+| `internal/render/tracked.go` | done — stdlib XML DOM, w:del/w:ins/w:delText + paragraph-mark marks, runs copied verbatim except document.xml |
+| `cmd/doccompare` | done — flags before positional args (stdlib flag pkg), exit codes 0/1/2 |
+| `cmd/genfixtures` | done — writes testdata/{original,modified,format-only}.docx |
+
+## Environment notes
+
+- Go 1.26.2 darwin/arm64. `pdftotext` present. **`soffice` NOT installed** — LibreOffice sidecar work needs `brew install --cask libreoffice` (or defer).
+- Testdata fixtures are gitignored; regenerate with `go run ./cmd/genfixtures`.
+- Redline verification trick: macOS `textutil -convert txt -stdout file.docx` parses output; python `zipfile`+`xml.dom.minidom` for XML validity. Round-trip test in `internal/render/tracked_test.go` is the real gate.
+
+## Gotchas discovered (don't rediscover)
+
+- `encoding/xml` strips xmlns declarations during parse — serializer re-declares used namespaces on root; original prefixes recovered by regex on raw document header (`xmlnsRe`).
+- Deleted paragraphs remain in XML as empty `w:p` (runs are w:delText) — extractor keeps them, round-trip test filters empties.
+- Op order = output document order. Renderer appends elements in op order, so any reordering in diff must preserve right-doc sequence.
+- Diff DP memory: common prefix/suffix trimmed first; middle > 25M cells degrades to bulk delete+insert.
+
+## Next steps (pick one)
+
+1. **Character-level diff within modified paragraphs** — currently whole-run replace; legal-grade redlines need intra-run precision. Touches `render.runSpans` + likely a char LCS with run attribution.
+2. **Table redlining** — tables compared as opaque blocks; render errors on table ops. Needs cell-aware OOXML mapping + `w:del` inside `w:tc`.
+3. **LibreOffice sidecar** — `.odt` + `.doc` → docx via `soffice --headless --convert-to docx`. Needs install first.
+4. **PDF fidelity** — layout-aware comparison (pdftotext -layout, or sidecar).
+5. **JSON/HTML report export** — `report` package is console-only.
+6. **GUI** — Wails shell over existing packages.
+
+## Quick commands
+
+```sh
+go build -o bin/doccompare ./cmd/doccompare
+go run ./cmd/genfixtures
+go test ./...
+./bin/doccompare --out testdata/redline.docx testdata/original.docx testdata/modified.docx  # exit 1 = docs differ, expected
+```

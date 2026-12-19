@@ -1,11 +1,12 @@
 # Status note — resume point
 
-Last updated: 2026-12-19. Phase 0 (GitHub infra) done: private repo
-`bauernkonig/open-compare`, module renamed to
+Last updated: 2026-12-19. Phase 0 (GitHub infra) done: public repo
+`bauernkonig/open-compare` with branch protection on `main` (PR + green
+CI required), module renamed to
 `github.com/bauernkonig/open-compare`, binary `opencompare`,
 CI + templates + Apache-2.0. Locked: Wails v2 + React, MVP = char-level
-diff + JSON/HTML reports + GUI; tables/`.odt`/`.doc` → v1.1; public
-flip at `v0.1.0`. Prior session goal was backend-first scaffold; done
+diff + JSON/HTML reports + GUI; tables/`.odt`/`.doc` → v1.1. Prior
+session goal was backend-first scaffold; done
 and committed (`18d897b`).
 
 ## Project

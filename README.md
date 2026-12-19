@@ -1,4 +1,4 @@
-# doccompare
+# Open Compare
 
 Local document comparison tool for legal professionals. Compare word
 processor documents against previous versions or PDFs, get a change
@@ -27,16 +27,16 @@ Backend-first: a Go library + CLI today, GUI later.
 
 ```sh
 # Build
-go build -o bin/doccompare ./cmd/doccompare
+go build -o bin/opencompare ./cmd/opencompare
 
 # Compare (flags before positional args)
-./bin/doccompare original.docx modified.docx
-./bin/doccompare --engine=text original.docx modified.docx
-./bin/doccompare original.docx scanned-amendment.pdf
+./bin/opencompare original.docx modified.docx
+./bin/opencompare --engine=text original.docx modified.docx
+./bin/opencompare original.docx scanned-amendment.pdf
 
 # Produce a tracked-changes document (opens in Word/LibreOffice as
 # real tracked changes: accept/reject works)
-./bin/doccompare --out redline.docx original.docx modified.docx
+./bin/opencompare --out redline.docx original.docx modified.docx
 
 # Generate sample fixtures
 go run ./cmd/genfixtures
@@ -58,7 +58,7 @@ formatting is not comparable across formats.
 ## Architecture
 
 ```
-cmd/doccompare/     CLI
+cmd/opencompare/     CLI
 cmd/genfixtures/    sample .docx fixture generator
 internal/
   model/            shared types: Document, Block, Run, ChangeSet, Op
@@ -110,6 +110,10 @@ None (Go stdlib only). External tools:
 ## Testing
 
 ```sh
-go run ./cmd/genfixtures   # create testdata/*.docx
-go test ./...
+make check    # fmt check, vet, regenerate fixtures, test
 ```
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). Repo is private during development;
+planned public at `v0.1.0`.

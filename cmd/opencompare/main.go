@@ -1,16 +1,16 @@
-// Command doccompare compares two documents and optionally writes a
+// Command opencompare compares two documents and optionally writes a
 // tracked-changes .docx showing what changed.
 //
 // Usage:
 //
-//	doccompare [flags] <left> <right>
+//	opencompare [flags] <left> <right>
 //
 // Examples:
 //
-//	doccompare original.docx modified.docx
-//	doccompare original.docx modified.docx --engine=text
-//	doccompare original.docx modified.pdf
-//	doccompare original.docx modified.docx --out redline.docx
+//	opencompare original.docx modified.docx
+//	opencompare original.docx modified.docx --engine=text
+//	opencompare original.docx modified.pdf
+//	opencompare original.docx modified.docx --out redline.docx
 package main
 
 import (
@@ -18,10 +18,10 @@ import (
 	"fmt"
 	"os"
 
-	"doccompare/internal/diff"
-	"doccompare/internal/extract"
-	"doccompare/internal/render"
-	"doccompare/internal/report"
+	"github.com/bauernkonig/open-compare/internal/diff"
+	"github.com/bauernkonig/open-compare/internal/extract"
+	"github.com/bauernkonig/open-compare/internal/render"
+	"github.com/bauernkonig/open-compare/internal/report"
 )
 
 func main() {
@@ -31,7 +31,7 @@ func main() {
 		quiet      = flag.Bool("quiet", false, "suppress the text report")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: doccompare [flags] <left> <right>\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: opencompare [flags] <left> <right>\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

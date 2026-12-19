@@ -21,7 +21,7 @@ import (
 	"sort"
 	"time"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 const (

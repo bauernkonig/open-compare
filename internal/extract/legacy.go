@@ -3,7 +3,7 @@ package extract
 import (
 	"fmt"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // ExtractLegacyDoc is a stub. Binary .doc files will be normalized to

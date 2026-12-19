@@ -1,6 +1,12 @@
 # Status note — resume point
 
-Last updated: 2026-12-07. Session goal was backend-first scaffold; that is done and committed (`18d897b`).
+Last updated: 2026-12-19. Phase 0 (GitHub infra) done: private repo
+`bauernkonig/open-compare`, module renamed to
+`github.com/bauernkonig/open-compare`, binary `opencompare`,
+CI + templates + Apache-2.0. Locked: Wails v2 + React, MVP = char-level
+diff + JSON/HTML reports + GUI; tables/`.odt`/`.doc` → v1.1; public
+flip at `v0.1.0`. Prior session goal was backend-first scaffold; done
+and committed (`18d897b`).
 
 ## Project
 
@@ -24,7 +30,7 @@ All tests pass, `go vet` clean, `gofmt` clean. Committed.
 | `internal/diff` | done — prefix/suffix trim + LCS DP (25M-cell cap), greedy best-similarity modify pairing (Dice coefficient, threshold 0.35), ops emitted in right-doc order, cross-format auto-downgrade to text matching |
 | `internal/report` | done — console text report |
 | `internal/render/tracked.go` | done — stdlib XML DOM, w:del/w:ins/w:delText + paragraph-mark marks, runs copied verbatim except document.xml |
-| `cmd/doccompare` | done — flags before positional args (stdlib flag pkg), exit codes 0/1/2 |
+| `cmd/opencompare` | done — flags before positional args (stdlib flag pkg), exit codes 0/1/2 |
 | `cmd/genfixtures` | done — writes testdata/{original,modified,format-only}.docx |
 
 ## Environment notes
@@ -52,8 +58,8 @@ All tests pass, `go vet` clean, `gofmt` clean. Committed.
 ## Quick commands
 
 ```sh
-go build -o bin/doccompare ./cmd/doccompare
+go build -o bin/opencompare ./cmd/opencompare
 go run ./cmd/genfixtures
 go test ./...
-./bin/doccompare --out testdata/redline.docx testdata/original.docx testdata/modified.docx  # exit 1 = docs differ, expected
+./bin/opencompare --out testdata/redline.docx testdata/original.docx testdata/modified.docx  # exit 1 = docs differ, expected
 ```

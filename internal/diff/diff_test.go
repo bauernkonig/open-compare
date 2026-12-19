@@ -3,7 +3,7 @@ package diff
 import (
 	"testing"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 func doc(paras ...string) *model.Document {

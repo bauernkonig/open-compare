@@ -3,7 +3,7 @@ package extract
 import (
 	"fmt"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // ExtractODT is a stub. OpenDocument text files will be supported

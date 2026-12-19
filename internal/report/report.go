@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // Text renders the change set as a plain-text report.

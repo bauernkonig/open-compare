@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 const wordNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

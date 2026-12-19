@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"doccompare/internal/diff"
-	"doccompare/internal/extract"
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/diff"
+	"github.com/bauernkonig/open-compare/internal/extract"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 func fixture(t *testing.T, name string) string {

@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // ErrNotImplemented is returned by formats whose extractor is a stub.

@@ -1,0 +1,7 @@
+# Single integrator owns all merges until team grows.
+# Silo boundaries (enforced by review, not separate repos):
+#   core:    internal/{model,diff,extract,render,report}
+#   service: internal/service, cmd/
+#   gui:     frontend/, Wails bindings
+#   infra:   .github/, Makefile, releases
+* @bauernkonig

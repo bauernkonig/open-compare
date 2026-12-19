@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // Strategy decides when two blocks count as "the same".

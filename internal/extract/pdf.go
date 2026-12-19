@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"doccompare/internal/model"
+	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 // ExtractPDF extracts text from a PDF via the pdftotext sidecar

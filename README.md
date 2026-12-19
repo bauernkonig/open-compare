@@ -115,5 +115,5 @@ make check    # fmt check, vet, regenerate fixtures, test
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE). Repo is private during development;
-planned public at `v0.1.0`.
+Apache-2.0. See [LICENSE](LICENSE). Repo is public.
+Branch protection on `main` requires PR + green CI.

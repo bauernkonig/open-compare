@@ -1,9 +1,12 @@
 # Status note — resume point
 
 Last updated: 2026-12-19. Phase 1 (character-level diff) done on branch
-`core/char-level-diff`: modified paragraphs now redline at character
-granularity in `render.charSpans` (formatting-aware char LCS with
-prefix/suffix trim + 25M-cell cap falling back to whole-run diff).
+`core/char-level-diff`: modified paragraphs now redline via a two-level
+token + character diff in `render.charSpans` — token LCS first, then
+char refinement only inside paired tokens with matching formatting and
+Levenshtein similarity ≥ 0.6; dissimilar words replace whole (no
+interior-letter stitching like `uary`). 25M-cell cap falls back to
+whole-run diff.
 Phase 0 (GitHub infra) done: public repo
 `bauernkonig/open-compare` with branch protection on `main` (PR + green
 CI required), module renamed to

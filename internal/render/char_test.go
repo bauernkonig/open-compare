@@ -58,17 +58,63 @@ func TestCharSpansIntraRunWordChange(t *testing.T) {
 	if got := reconstruct(spans, false); got != "February 1, 2025" {
 		t.Errorf("right reconstruction = %q", got)
 	}
-	if spanText(spans, spanKeep) == "" {
-		t.Fatal("expected some kept characters, not whole-run del+ins")
+	// Dissimilar words are replaced whole, not stitched via the
+	// shared interior letters "uary".
+	if got := spanText(spans, spanDel); got != "January" {
+		t.Errorf("del = %q, want %q", got, "January")
 	}
-	if len(spanText(spans, spanDel)) >= len("January 1, 2025") ||
-		len(spanText(spans, spanIns)) >= len("February 1, 2025") {
-		t.Errorf("del=%q ins=%q: should be intra-run, not whole run",
-			spanText(spans, spanDel), spanText(spans, spanIns))
+	if got := spanText(spans, spanIns); got != "February" {
+		t.Errorf("ins = %q, want %q", got, "February")
 	}
 	// Common suffix must survive as kept text.
-	if !strings.Contains(spanText(spans, spanKeep), " 1, 2025") {
-		t.Errorf("kept text %q missing common suffix", spanText(spans, spanKeep))
+	if got := spanText(spans, spanKeep); got != " 1, 2025" {
+		t.Errorf("keep = %q, want %q", got, " 1, 2025")
+	}
+}
+
+func TestCharSpansDissimilarWordWholeToken(t *testing.T) {
+	spans, ok := charSpans(
+		[]model.Run{{Text: "thirty (30) days"}},
+		[]model.Run{{Text: "sixty (60) days"}},
+	)
+	if !ok {
+		t.Fatal("charSpans reported oversize DP")
+	}
+	// Parentheses are separate tokens and stay kept; only the
+	// dissimilar word and number are replaced whole.
+	if got := spanText(spans, spanDel); got != "thirty30" {
+		t.Errorf("del = %q, want %q", got, "thirty30")
+	}
+	if got := spanText(spans, spanIns); got != "sixty60" {
+		t.Errorf("ins = %q, want %q", got, "sixty60")
+	}
+	if got := spanText(spans, spanKeep); got != " () days" {
+		t.Errorf("keep = %q, want %q", got, " () days")
+	}
+}
+
+func TestCharSpansSimilarWordCharRefined(t *testing.T) {
+	spans, ok := charSpans(
+		[]model.Run{{Text: "seperate agreement"}},
+		[]model.Run{{Text: "separate agreement"}},
+	)
+	if !ok {
+		t.Fatal("charSpans reported oversize DP")
+	}
+	if reconstruct(spans, true) != "seperate agreement" ||
+		reconstruct(spans, false) != "separate agreement" {
+		t.Fatalf("reconstruction mismatch: %+v", spans)
+	}
+	// Close words keep their shared prefix/suffix instead of being
+	// replaced whole.
+	if got := spanText(spans, spanKeep); !strings.Contains(got, "sep") ||
+		!strings.Contains(got, "agreement") {
+		t.Errorf("keep = %q, want shared prefix and unchanged word", got)
+	}
+	if len(spanText(spans, spanDel)) >= len("seperate") ||
+		len(spanText(spans, spanIns)) >= len("separate") {
+		t.Errorf("del=%q ins=%q: similar word should be char-refined",
+			spanText(spans, spanDel), spanText(spans, spanIns))
 	}
 }
 

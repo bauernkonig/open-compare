@@ -14,14 +14,15 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 
 	"github.com/bauernkonig/open-compare/internal/diff"
-	"github.com/bauernkonig/open-compare/internal/extract"
 	"github.com/bauernkonig/open-compare/internal/render"
 	"github.com/bauernkonig/open-compare/internal/report"
+	"github.com/bauernkonig/open-compare/internal/service"
 )
 
 func main() {
@@ -42,30 +43,24 @@ func main() {
 	}
 	leftPath, rightPath := flag.Arg(0), flag.Arg(1)
 
-	strategies := diff.Strategies()
-	strategy, ok := strategies[*engineName]
-	if !ok {
-		fmt.Fprintf(os.Stderr, "error: unknown engine %q (available: structural, text)\n", *engineName)
-		os.Exit(2)
-	}
-
-	left, err := extract.Extract(leftPath)
+	// Extract + diff via the shared service (same behaviour and error
+	// text as the inline version this replaced). Engine lookup errors
+	// are usage errors; extraction errors are reported by fail().
+	cs, strategy, err := service.Compare(leftPath, rightPath, *engineName)
 	if err != nil {
+		if errors.Is(err, service.ErrUnknownEngine) {
+			fmt.Fprintf(os.Stderr, "error: unknown engine %q (available: structural, text)\n", *engineName)
+			os.Exit(2)
+		}
 		fail(err)
 	}
-	right, err := extract.Extract(rightPath)
-	if err != nil {
-		fail(err)
-	}
-
-	cs := diff.Compare(left, right, strategy)
 
 	if !*quiet {
 		fmt.Print(report.Text(cs, strategy.Name()))
 	}
 
 	if *outPath != "" {
-		if err := render.TrackedChanges(left, cs, *outPath); err != nil {
+		if err := render.TrackedChanges(cs.Left, cs, *outPath); err != nil {
 			fail(err)
 		}
 		if !*quiet {

@@ -20,7 +20,7 @@ Backend-first: a Go library + CLI today, GUI later.
 | `.odt`                   | planned (LibreOffice headless normalization) |
 | Legacy `.doc`            | planned (LibreOffice headless `.doc` → `.docx`) |
 | Table change redlining   | planned |
-| Character-level diff within runs | planned |
+| Character-level diff within runs | done |
 | GUI                      | planned |
 
 ## Usage
@@ -84,8 +84,9 @@ stdlib XML DOM, then:
   `<w:delText>`, paragraph mark marked deleted
 - inserted paragraphs: new `<w:p>` with `<w:ins>` content and paragraph
   mark
-- modified paragraphs: run-level LCS produces keep/`<w:del>`/`<w:ins>`
-  spans; paragraph properties preserved
+- modified paragraphs: character-level LCS (formatting-aware, with a
+  whole-run fallback for very large paragraphs) produces keep/
+  `<w:del>`/`<w:ins>` spans; paragraph properties preserved
 
 All other package parts (styles, fonts, relationships) are copied
 verbatim, so the output inherits the original document's look.

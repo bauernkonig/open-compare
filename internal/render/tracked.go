@@ -223,7 +223,8 @@ func buildInsertedParagraph(rb model.Block, id, now string) *node {
 
 // rebuildModifiedParagraph rewrites a paragraph in place: the original
 // w:pPr is preserved, and the run content is replaced by keep/del/ins
-// spans derived from a run-level diff of the two versions.
+// spans derived from a character-level diff of the two versions, with
+// formatting attributed from the source run of each character.
 //
 // v1 limitation: run properties are reconstructed from the extracted
 // model, so exotic run content (hyperlinks, bookmarks, fields) inside
@@ -247,7 +248,9 @@ func rebuildModifiedParagraph(orig *node, lb, rb model.Block, g *idGen, now stri
 	for _, sp := range spans {
 		switch sp.kind {
 		case spanKeep:
-			orig.children = append(orig.children, buildRun(sp.lrun, false))
+			for _, r := range sp.runs {
+				orig.children = append(orig.children, buildRun(r, false))
+			}
 		case spanDel:
 			d := changeMark("del", g.next(), now)
 			for _, r := range sp.runs {
@@ -278,13 +281,154 @@ const (
 
 type span struct {
 	kind spanKind
-	lrun model.Run // single run for spanKeep
-	runs []model.Run
+	runs []model.Run // consecutive same-kind segments, coalesced by formatting
 }
 
-// runSpans diffs two run sequences (equality = text + formatting
-// signature) and groups the result into keep/del/ins spans.
+// runSpans diffs two run sequences at character granularity (see
+// charSpans) and groups the result into keep/del/ins spans. It falls
+// back to whole-run diffing only when the character DP table would
+// exceed maxCharDPCells.
 func runSpans(a, b []model.Run) []span {
+	if spans, ok := charSpans(a, b); ok {
+		return spans
+	}
+	return runSpansCoarse(a, b)
+}
+
+// charCell is one character plus the formatting of the run it came
+// from. Cell equality requires both the rune and the formatting to
+// match, so a format-only change inside a run is a del+ins, never a
+// keep.
+type charCell struct {
+	r   rune
+	fmt model.Run // formatting only; Text is ignored
+}
+
+func flattenRuns(runs []model.Run) []charCell {
+	var cells []charCell
+	for _, r := range runs {
+		for _, ch := range r.Text {
+			cells = append(cells, charCell{r: ch, fmt: r})
+		}
+	}
+	return cells
+}
+
+func sameFormat(a, b model.Run) bool {
+	return a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline &&
+		a.Strike == b.Strike && a.Font == b.Font && a.Size == b.Size && a.Color == b.Color
+}
+
+func (c charCell) equal(o charCell) bool {
+	return c.r == o.r && sameFormat(c.fmt, o.fmt)
+}
+
+// maxCharDPCells bounds the character LCS table, mirroring the block
+// diff's cap. Beyond it we degrade to whole-run diffing instead of
+// risking hundreds of MB on pathological paragraphs.
+const maxCharDPCells = 25_000_000
+
+// charSpans computes a character-level edit script between two run
+// sequences and coalesces consecutive steps into spans, splitting only
+// at kind or formatting boundaries. Returns ok=false when the middle
+// (after common prefix/suffix trimming) exceeds maxCharDPCells.
+func charSpans(a, b []model.Run) ([]span, bool) {
+	ca, cb := flattenRuns(a), flattenRuns(b)
+
+	// Trim common prefix and suffix; most of a real paragraph is
+	// unchanged, so this keeps the DP table small.
+	p := 0
+	for p < len(ca) && p < len(cb) && ca[p].equal(cb[p]) {
+		p++
+	}
+	s := 0
+	for s < len(ca)-p && s < len(cb)-p && ca[len(ca)-1-s].equal(cb[len(cb)-1-s]) {
+		s++
+	}
+	am, bm := ca[p:len(ca)-s], cb[p:len(cb)-s]
+	if len(am)*len(bm) > maxCharDPCells {
+		return nil, false
+	}
+
+	type step struct {
+		kind spanKind
+		l, r int // indices into ca / cb; -1 when not applicable
+	}
+	steps := make([]step, 0, len(ca)+len(cb))
+	for i := 0; i < p; i++ {
+		steps = append(steps, step{spanKeep, i, i})
+	}
+
+	// LCS length table over the middle, same scheme as diff.lcsMiddle.
+	n, m := len(am), len(bm)
+	d := make([][]int32, n+1)
+	for i := range d {
+		d[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if am[i].equal(bm[j]) {
+				d[i][j] = d[i+1][j+1] + 1
+			} else if d[i+1][j] >= d[i][j+1] {
+				d[i][j] = d[i+1][j]
+			} else {
+				d[i][j] = d[i][j+1]
+			}
+		}
+	}
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case am[i].equal(bm[j]):
+			steps = append(steps, step{spanKeep, p + i, p + j})
+			i++
+			j++
+		case d[i+1][j] >= d[i][j+1]:
+			steps = append(steps, step{spanDel, p + i, -1})
+			i++
+		default:
+			steps = append(steps, step{spanIns, -1, p + j})
+			j++
+		}
+	}
+	for ; i < n; i++ {
+		steps = append(steps, step{spanDel, p + i, -1})
+	}
+	for ; j < m; j++ {
+		steps = append(steps, step{spanIns, -1, p + j})
+	}
+	for i := 0; i < s; i++ {
+		steps = append(steps, step{spanKeep, len(ca) - s + i, len(cb) - s + i})
+	}
+
+	// Coalesce consecutive steps of the same kind and formatting.
+	var spans []span
+	for _, st := range steps {
+		var cell charCell
+		if st.kind == spanIns {
+			cell = cb[st.r]
+		} else {
+			cell = ca[st.l]
+		}
+		if len(spans) > 0 && spans[len(spans)-1].kind == st.kind &&
+			len(spans[len(spans)-1].runs) > 0 &&
+			sameFormat(spans[len(spans)-1].runs[len(spans[len(spans)-1].runs)-1], cell.fmt) {
+			last := &spans[len(spans)-1].runs[len(spans[len(spans)-1].runs)-1]
+			last.Text += string(cell.r)
+			continue
+		}
+		r := cell.fmt
+		r.Text = string(cell.r)
+		sp := span{kind: st.kind, runs: []model.Run{r}}
+		spans = append(spans, sp)
+	}
+	return spans, true
+}
+
+// runSpansCoarse diffs two run sequences whole-run at a time
+// (equality = text + formatting signature). Fallback for paragraphs
+// too large for the character DP.
+func runSpansCoarse(a, b []model.Run) []span {
 	n, m := len(a), len(b)
 	d := make([][]int32, n+1)
 	for i := range d {
@@ -339,7 +483,6 @@ func runSpans(a, b []model.Run) []span {
 		for k < len(steps) && steps[k].kind == kind {
 			s := steps[k]
 			if kind == spanKeep {
-				sp.lrun = a[s.l]
 				sp.runs = append(sp.runs, a[s.l])
 			} else if kind == spanDel {
 				sp.runs = append(sp.runs, a[s.l])

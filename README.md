@@ -16,7 +16,7 @@ Backend-first: a Go library + CLI today, GUI later.
 | Cross-format compare     | done  |
 | Structural diff (formatting-aware) | done |
 | Text diff engine         | done  |
-| Tracked-changes `.docx` output | done (paragraph-level; run-level inside modified paragraphs) |
+| Tracked-changes `.docx` output | done (paragraph-level; token + character-level inside modified paragraphs) |
 | `.odt`                   | planned (LibreOffice headless normalization) |
 | Legacy `.doc`            | planned (LibreOffice headless `.doc` → `.docx`) |
 | Table change redlining   | planned |
@@ -84,8 +84,10 @@ stdlib XML DOM, then:
   `<w:delText>`, paragraph mark marked deleted
 - inserted paragraphs: new `<w:p>` with `<w:ins>` content and paragraph
   mark
-- modified paragraphs: character-level LCS (formatting-aware, with a
-  whole-run fallback for very large paragraphs) produces keep/
+- modified paragraphs: two-level diff — token LCS first, then
+  character-level refinement inside paired tokens with matching
+  formatting and similarity ≥ 0.6 (dissimilar words replace whole,
+  whole-run fallback for very large paragraphs) — produces keep/
   `<w:del>`/`<w:ins>` spans; paragraph properties preserved
 
 All other package parts (styles, fonts, relationships) are copied

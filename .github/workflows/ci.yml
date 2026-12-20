@@ -28,6 +28,32 @@ jobs:
       - run: go run ./cmd/genfixtures
       - run: go test ./...
 
+  gui:
+    name: gui (wails, macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # npm 10.9's arborist crashes on vitest 4 peer deps; npm 11 installs cleanly.
+      - run: npm install -g npm@11.6.2
+      # Wails v2 CLI is the only permitted new Go dependency (locked stack).
+      # Brew's `wails` formula is v3 — install v2 explicitly.
+      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+      - name: Frontend tests
+        run: |
+          cd frontend
+          npm ci
+          npm test
+      - name: Wails build (CGO enabled, wails build tag)
+        env:
+          CGO_ENABLED: "1"
+        run: "$HOME/go/bin/wails" build -tags wails -platform darwin/arm64 -nocolour
+
   build:
     name: build ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}

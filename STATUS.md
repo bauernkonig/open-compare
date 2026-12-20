@@ -3,8 +3,9 @@
 **For:** integrator / next worker. **Last updated:** 2026-12-20.
 **Phase 1:** DONE — merged as PR #2 (`e838576`), CI green.
 **Phase 2:** NOT STARTED — see § Phase 2 below. Recommended: JSON/HTML reports.
-**Phase 3 (GUI):** BUILT on branch `gui/wails-shell`, PR + green CI
-pending. See § Phase 3 below. Built without Phase 2: GUI consumes
+**Phase 3 (GUI):** BUILT, PR #4 open, CI green (run 50567460517:
+`check`, `gui`, all 5 CLI matrix jobs pass). See § Phase 3 below.
+Built without Phase 2: GUI consumes
 `internal/service.Report` via Wails bindings; report view validation
 in `frontend/src/report.ts` is the drop-in seam for a future JSON report.
 

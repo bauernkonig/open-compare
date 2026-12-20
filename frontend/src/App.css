@@ -1,0 +1,56 @@
+.app {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+  color: #1a202c;
+  text-align: left;
+}
+
+h1 { margin: 0 0 4px; font-size: 28px; }
+.sub { margin: 0 0 24px; color: #4a5568; }
+
+.pickers { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+.pickers label { display: block; font-weight: 600; margin-bottom: 6px; }
+.path { word-break: break-all; color: #4a5568; font-size: 13px; min-height: 1.2em; }
+select { padding: 6px 8px; border: 1px solid #cbd5e0; border-radius: 6px; background: #fff; }
+
+button { padding: 8px 14px; border: 1px solid #cbd5e0; border-radius: 6px; background: #fff; cursor: pointer; }
+button:hover:not(:disabled) { background: #edf2f7; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.primary { background: #2b6cb0; border-color: #2b6cb0; color: #fff; font-weight: 600; }
+button.primary:hover:not(:disabled) { background: #2c5282; }
+
+.error {
+  margin: 16px 0; padding: 12px 14px; border-radius: 6px;
+  background: #fed7d7; color: #742a2a; border: 1px solid #feb2b2;
+  overflow-wrap: anywhere;
+}
+.empty, .hint { color: #4a5568; }
+.paths { color: #4a5568; word-break: break-all; }
+.verdict { font-weight: 600; }
+.verdict.differ { color: #9c4221; }
+.verdict.same { color: #276749; }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
+.stat { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; background: #f7fafc; }
+.stat dt { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: #718096; }
+.stat dd { margin: 4px 0 0; font-size: 20px; font-weight: 700; }
+
+.redline-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+.redline-row .hint { margin: 0; max-width: 560px; }
+
+.changes-head { display: flex; align-items: baseline; gap: 16px; }
+.change { border: 1px solid #e2e8f0; border-left: 4px solid #a0aec0; border-radius: 6px; padding: 12px 14px; margin: 10px 0; }
+.change.modify { border-left-color: #d69e2e; }
+.change.insert { border-left-color: #38a169; }
+.change.delete { border-left-color: #e53e3e; }
+.change header { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; font-size: 14px; }
+.badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; color: #fff; }
+.badge.modified { background: #d69e2e; }
+.badge.inserted { background: #38a169; }
+.badge.deleted { background: #e53e3e; }
+.badge.kept { background: #718096; }
+.side { margin: 6px 0; overflow-wrap: anywhere; }
+.side.old { color: #742a2a; }
+.side.new { color: #22543d; }
+.side-label { font-weight: 700; }

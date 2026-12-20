@@ -1,8 +1,41 @@
-# STATUS REPORT — Phase 1 complete, Phase 2 handoff
+# STATUS REPORT — Phase 3 GUI built, PR pending CI
 
-**For:** next worker (Phase 2). **Last updated:** 2026-12-20.
+**For:** integrator / next worker. **Last updated:** 2026-12-20.
 **Phase 1:** DONE — merged as PR #2 (`e838576`), CI green.
 **Phase 2:** NOT STARTED — see § Phase 2 below. Recommended: JSON/HTML reports.
+**Phase 3 (GUI):** BUILT, PR #4 open, CI green (run 50567460517:
+`check`, `gui`, all 5 CLI matrix jobs pass). See § Phase 3 below.
+Built without Phase 2: GUI consumes
+`internal/service.Report` via Wails bindings; report view validation
+in `frontend/src/report.ts` is the drop-in seam for a future JSON report.
+
+## Phase 3 — GUI (Wails v2 + React)
+
+- Service extraction: `internal/service` owns extract+diff+render
+  (`Compare`, `GenerateRedline`, `ToReport`); CLI refactored onto it.
+  CLI parity verified: stdout/stderr/exit codes identical to
+  pre-refactor binary for structural/text/format-only/bad-engine/
+  missing-file runs; redline `document.xml` identical modulo
+  pre-existing `w:date` timestamps.
+- GUI: `app.go`/`main.go` (build tag `wails`, CGO) + `frontend/`
+  (React + Vite + TS, Vitest). Native file dialogs (.docx/.pdf only),
+  engine selector, stats, change view (keeps hidden by default),
+  tracked-changes generation with non-.docx left disabled + explained,
+  loading/empty/error states surfacing Go errors verbatim. All
+  document text rendered as JSX text nodes; no `dangerouslySetInnerHTML`.
+- Gates (local, macOS arm64, Go 1.27.5, Node 22.17.0, Wails v2.17.4):
+  `make check` green; `go vet -tags wails .` clean;
+  `cd frontend && npm test` 10/10; `npm run build` clean;
+  `wails build -tags wails -platform darwin/arm64` succeeds
+  (with `SDKROOT=…/MacOSX26.sdk` — Go 1.27 / MacOSX27 SDK tapi
+  workaround, see README). New CI job `gui` (macOS arm64, CGO on).
+- Open assumptions (non-blocking, recorded not guessed): macOS arm64
+  only for v1 GUI; GUI links packages directly (not CLI subprocess).
+- Manual smoke: backend paths covered by `internal/service` tests
+  (original vs modified, format-only engine difference, .docx vs
+  .pdf, non-.docx redline error, missing file, .odt/.doc). Interactive
+  GUI checklist (redline opens in Word/LibreOffice, accept/reject) to
+  be run by owner against `build/bin/OpenCompare.app` — see PR.
 
 ## Phase 1 — what shipped
 

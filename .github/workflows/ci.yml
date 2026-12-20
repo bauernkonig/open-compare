@@ -52,7 +52,7 @@ jobs:
       - name: Wails build (CGO enabled, wails build tag)
         env:
           CGO_ENABLED: "1"
-        run: "$HOME/go/bin/wails" build -tags wails -platform darwin/arm64 -nocolour
+        run: $HOME/go/bin/wails build -tags wails -platform darwin/arm64 -nocolour
 
   build:
     name: build ${{ matrix.os }} / ${{ matrix.arch }}

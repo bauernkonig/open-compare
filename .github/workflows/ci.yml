@@ -49,6 +49,11 @@ jobs:
           cd frontend
           npm ci
           npm test
+      # Bindings generation compiles the Go package, which embeds
+      # frontend/dist — build the frontend once first (wails build
+      # rebuilds it itself).
+      - name: Build frontend (creates frontend/dist for embed)
+        run: cd frontend && npm run build
       - name: Wails build (CGO enabled, wails build tag)
         env:
           CGO_ENABLED: "1"

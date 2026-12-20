@@ -26,6 +26,7 @@ gui-test:
 	cd frontend && npm ci && npm test
 
 gui: gui-test
+	cd frontend && npm run build
 	CGO_ENABLED=1 ~/go/bin/wails build -tags wails -platform darwin/arm64
 
 clean:

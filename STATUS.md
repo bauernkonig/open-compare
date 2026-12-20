@@ -1,6 +1,13 @@
 # Status note — resume point
 
-Last updated: 2026-12-19. Phase 0 (GitHub infra) done: public repo
+Last updated: 2026-12-19. Phase 1 (character-level diff) done on branch
+`core/char-level-diff`: modified paragraphs now redline via a two-level
+token + character diff in `render.charSpans` — token LCS first, then
+char refinement only inside paired tokens with matching formatting and
+Levenshtein similarity ≥ 0.6; dissimilar words replace whole (no
+interior-letter stitching like `uary`). 25M-cell cap falls back to
+whole-run diff.
+Phase 0 (GitHub infra) done: public repo
 `bauernkonig/open-compare` with branch protection on `main` (PR + green
 CI required), module renamed to
 `github.com/bauernkonig/open-compare`, binary `opencompare`,
@@ -30,7 +37,7 @@ All tests pass, `go vet` clean, `gofmt` clean. Committed.
 | `internal/extract/odt.go`, `legacy.go` | stubs — `ErrNotImplemented`, need LibreOffice headless |
 | `internal/diff` | done — prefix/suffix trim + LCS DP (25M-cell cap), greedy best-similarity modify pairing (Dice coefficient, threshold 0.35), ops emitted in right-doc order, cross-format auto-downgrade to text matching |
 | `internal/report` | done — console text report |
-| `internal/render/tracked.go` | done — stdlib XML DOM, w:del/w:ins/w:delText + paragraph-mark marks, runs copied verbatim except document.xml |
+| `internal/render/tracked.go` | done — stdlib XML DOM, w:del/w:ins/w:delText + paragraph-mark marks, runs copied verbatim except document.xml; modified paragraphs use char-level diff with formatting attribution |
 | `cmd/opencompare` | done — flags before positional args (stdlib flag pkg), exit codes 0/1/2 |
 | `cmd/genfixtures` | done — writes testdata/{original,modified,format-only}.docx |
 
@@ -49,12 +56,11 @@ All tests pass, `go vet` clean, `gofmt` clean. Committed.
 
 ## Next steps (pick one)
 
-1. **Character-level diff within modified paragraphs** — currently whole-run replace; legal-grade redlines need intra-run precision. Touches `render.runSpans` + likely a char LCS with run attribution.
-2. **Table redlining** — tables compared as opaque blocks; render errors on table ops. Needs cell-aware OOXML mapping + `w:del` inside `w:tc`.
-3. **LibreOffice sidecar** — `.odt` + `.doc` → docx via `soffice --headless --convert-to docx`. Needs install first.
-4. **PDF fidelity** — layout-aware comparison (pdftotext -layout, or sidecar).
-5. **JSON/HTML report export** — `report` package is console-only.
-6. **GUI** — Wails shell over existing packages.
+1. **Table redlining** — tables compared as opaque blocks; render errors on table ops. Needs cell-aware OOXML mapping + `w:del` inside `w:tc`.
+2. **LibreOffice sidecar** — `.odt` + `.doc` → docx via `soffice --headless --convert-to docx`. Needs install first.
+3. **PDF fidelity** — layout-aware comparison (pdftotext -layout, or sidecar).
+4. **JSON/HTML report export** — `report` package is console-only.
+5. **GUI** — Wails shell over existing packages.
 
 ## Quick commands
 

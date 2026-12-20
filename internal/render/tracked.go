@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"sort"
 	"time"
+	"unicode"
 
 	"github.com/bauernkonig/open-compare/internal/model"
 )
@@ -223,7 +224,8 @@ func buildInsertedParagraph(rb model.Block, id, now string) *node {
 
 // rebuildModifiedParagraph rewrites a paragraph in place: the original
 // w:pPr is preserved, and the run content is replaced by keep/del/ins
-// spans derived from a run-level diff of the two versions.
+// spans derived from a character-level diff of the two versions, with
+// formatting attributed from the source run of each character.
 //
 // v1 limitation: run properties are reconstructed from the extracted
 // model, so exotic run content (hyperlinks, bookmarks, fields) inside
@@ -247,7 +249,9 @@ func rebuildModifiedParagraph(orig *node, lb, rb model.Block, g *idGen, now stri
 	for _, sp := range spans {
 		switch sp.kind {
 		case spanKeep:
-			orig.children = append(orig.children, buildRun(sp.lrun, false))
+			for _, r := range sp.runs {
+				orig.children = append(orig.children, buildRun(r, false))
+			}
 		case spanDel:
 			d := changeMark("del", g.next(), now)
 			for _, r := range sp.runs {
@@ -265,7 +269,7 @@ func rebuildModifiedParagraph(orig *node, lb, rb model.Block, g *idGen, now stri
 }
 
 // ---------------------------------------------------------------------------
-// Run-level diff
+// Paragraph diff (token + character)
 // ---------------------------------------------------------------------------
 
 type spanKind int
@@ -278,13 +282,329 @@ const (
 
 type span struct {
 	kind spanKind
-	lrun model.Run // single run for spanKeep
-	runs []model.Run
+	runs []model.Run // consecutive same-kind segments, coalesced by formatting
 }
 
-// runSpans diffs two run sequences (equality = text + formatting
-// signature) and groups the result into keep/del/ins spans.
+// runSpans diffs two run sequences via a two-level token + character
+// diff (see charSpans) and groups the result into keep/del/ins spans.
+// It falls back to whole-run diffing only when the token DP table
+// would exceed maxSpanDPCells.
 func runSpans(a, b []model.Run) []span {
+	if spans, ok := charSpans(a, b); ok {
+		return spans
+	}
+	return runSpansCoarse(a, b)
+}
+
+// token is a maximal run of characters sharing both a character class
+// (word, whitespace, or other) and a formatting. The paragraph diff
+// works at token granularity first so unchanged words are never
+// stitched together through interior letter matches (e.g. "uary"
+// matching across January/February); character-level refinement only
+// applies inside a paired, similar token.
+type token struct {
+	run model.Run // Text is the token text; other fields are formatting
+	cls int
+}
+
+const (
+	classWord = iota
+	classSpace
+	classOther
+)
+
+func charClass(ch rune) int {
+	switch {
+	case unicode.IsSpace(ch):
+		return classSpace
+	case unicode.IsLetter(ch) || unicode.IsDigit(ch):
+		return classWord
+	default:
+		return classOther
+	}
+}
+
+func (t token) equal(o token) bool {
+	return t.run.Text == o.run.Text && sameFormat(t.run, o.run)
+}
+
+func tokenizeRuns(runs []model.Run) []token {
+	var toks []token
+	for _, r := range runs {
+		for _, ch := range r.Text {
+			cls := charClass(ch)
+			if n := len(toks); n > 0 && toks[n-1].cls == cls && sameFormat(toks[n-1].run, r) {
+				toks[n-1].run.Text += string(ch)
+				continue
+			}
+			run := r
+			run.Text = string(ch)
+			toks = append(toks, token{run: run, cls: cls})
+		}
+	}
+	return toks
+}
+
+func sameFormat(a, b model.Run) bool {
+	return a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline &&
+		a.Strike == b.Strike && a.Font == b.Font && a.Size == b.Size && a.Color == b.Color
+}
+
+// charRefineThreshold is the minimum normalized Levenshtein similarity
+// for a paired token to be diffed character-by-character. Below it the
+// token is replaced whole, so dissimilar words never share interior
+// letter keeps.
+const charRefineThreshold = 0.6
+
+// levenshteinSimilarity returns 1 - editDistance/max(len(a), len(b))
+// over runes, in [0, 1].
+func levenshteinSimilarity(a, b string) float64 {
+	ar, br := []rune(a), []rune(b)
+	if len(ar) == 0 && len(br) == 0 {
+		return 1
+	}
+	if len(ar) == 0 || len(br) == 0 {
+		return 0
+	}
+	prev := make([]int, len(br)+1)
+	cur := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i, ca := range ar {
+		cur[0] = i + 1
+		for j, cb := range br {
+			cost := 0
+			if ca != cb {
+				cost = 1
+			}
+			cur[j+1] = min(prev[j+1]+1, cur[j]+1, prev[j]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return 1 - float64(prev[len(br)])/float64(max(len(ar), len(br)))
+}
+
+// maxSpanDPCells bounds the token LCS table, mirroring the block
+// diff's cap. Beyond it we degrade to whole-run diffing instead of
+// risking hundreds of MB on pathological paragraphs.
+const maxSpanDPCells = 25_000_000
+
+// charSpans computes a two-level edit script between two run
+// sequences: a token-level LCS first (see token), then character-level
+// refinement inside paired tokens whose formatting matches and whose
+// similarity clears charRefineThreshold. Returns ok=false when the
+// token middle (after common prefix/suffix trimming) exceeds
+// maxSpanDPCells.
+func charSpans(a, b []model.Run) ([]span, bool) {
+	ta, tb := tokenizeRuns(a), tokenizeRuns(b)
+
+	// Trim common prefix and suffix; most of a real paragraph is
+	// unchanged, so this keeps the DP table small.
+	p := 0
+	for p < len(ta) && p < len(tb) && ta[p].equal(tb[p]) {
+		p++
+	}
+	s := 0
+	for s < len(ta)-p && s < len(tb)-p && ta[len(ta)-1-s].equal(tb[len(tb)-1-s]) {
+		s++
+	}
+	am, bm := ta[p:len(ta)-s], tb[p:len(tb)-s]
+	if len(am)*len(bm) > maxSpanDPCells {
+		return nil, false
+	}
+
+	type step struct {
+		kind spanKind
+		l, r int // indices into ta / tb; -1 when not applicable
+	}
+	steps := make([]step, 0, len(ta)+len(tb))
+	for i := 0; i < p; i++ {
+		steps = append(steps, step{spanKeep, i, i})
+	}
+
+	// LCS length table over the token middle, same scheme as
+	// diff.lcsMiddle.
+	n, m := len(am), len(bm)
+	d := make([][]int32, n+1)
+	for i := range d {
+		d[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if am[i].equal(bm[j]) {
+				d[i][j] = d[i+1][j+1] + 1
+			} else if d[i+1][j] >= d[i][j+1] {
+				d[i][j] = d[i+1][j]
+			} else {
+				d[i][j] = d[i][j+1]
+			}
+		}
+	}
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case am[i].equal(bm[j]):
+			steps = append(steps, step{spanKeep, p + i, p + j})
+			i++
+			j++
+		case d[i+1][j] >= d[i][j+1]:
+			steps = append(steps, step{spanDel, p + i, -1})
+			i++
+		default:
+			steps = append(steps, step{spanIns, -1, p + j})
+			j++
+		}
+	}
+	for ; i < n; i++ {
+		steps = append(steps, step{spanDel, p + i, -1})
+	}
+	for ; j < m; j++ {
+		steps = append(steps, step{spanIns, -1, p + j})
+	}
+	for i := 0; i < s; i++ {
+		steps = append(steps, step{spanKeep, len(ta) - s + i, len(tb) - s + i})
+	}
+
+	// Emit spans, pairing delete+insert gaps positionally and
+	// refining similar pairs at character level.
+	var spans []span
+	appendRun := func(kind spanKind, r model.Run) {
+		if n := len(spans); n > 0 && spans[n-1].kind == kind &&
+			len(spans[n-1].runs) > 0 &&
+			sameFormat(spans[n-1].runs[len(spans[n-1].runs)-1], r) {
+			spans[n-1].runs[len(spans[n-1].runs)-1].Text += r.Text
+			return
+		}
+		spans = append(spans, span{kind: kind, runs: []model.Run{r}})
+	}
+	for i := 0; i < len(steps); {
+		if steps[i].kind == spanKeep {
+			appendRun(spanKeep, ta[steps[i].l].run)
+			i++
+			continue
+		}
+		var dels, ins []int
+		for i < len(steps) && steps[i].kind != spanKeep {
+			if steps[i].kind == spanDel {
+				dels = append(dels, steps[i].l)
+			} else {
+				ins = append(ins, steps[i].r)
+			}
+			i++
+		}
+		for k := 0; k < min(len(dels), len(ins)); k++ {
+			lt, rt := ta[dels[k]].run, tb[ins[k]].run
+			if sameFormat(lt, rt) && levenshteinSimilarity(lt.Text, rt.Text) >= charRefineThreshold {
+				for _, sp := range charPairSpans(lt, rt) {
+					for _, r := range sp.runs {
+						appendRun(sp.kind, r)
+					}
+				}
+			} else {
+				appendRun(spanDel, lt)
+				appendRun(spanIns, rt)
+			}
+		}
+		for _, di := range dels[min(len(dels), len(ins)):] {
+			appendRun(spanDel, ta[di].run)
+		}
+		for _, ii := range ins[min(len(dels), len(ins)):] {
+			appendRun(spanIns, tb[ii].run)
+		}
+	}
+	return spans, true
+}
+
+// charPairSpans diffs two single-format tokens (sameFormat must hold)
+// at character granularity and coalesces consecutive steps into spans
+// by kind. Used only inside token pairs similar enough to refine.
+func charPairSpans(a, b model.Run) []span {
+	ar, br := []rune(a.Text), []rune(b.Text)
+	p := 0
+	for p < len(ar) && p < len(br) && ar[p] == br[p] {
+		p++
+	}
+	s := 0
+	for s < len(ar)-p && s < len(br)-p && ar[len(ar)-1-s] == br[len(br)-1-s] {
+		s++
+	}
+	am, bm := ar[p:len(ar)-s], br[p:len(br)-s]
+
+	type step struct {
+		kind spanKind
+		l, r int // indices into ar / br; -1 when not applicable
+	}
+	steps := make([]step, 0, len(ar)+len(br))
+	for i := 0; i < p; i++ {
+		steps = append(steps, step{spanKeep, i, i})
+	}
+
+	n, m := len(am), len(bm)
+	d := make([][]int32, n+1)
+	for i := range d {
+		d[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if am[i] == bm[j] {
+				d[i][j] = d[i+1][j+1] + 1
+			} else if d[i+1][j] >= d[i][j+1] {
+				d[i][j] = d[i+1][j]
+			} else {
+				d[i][j] = d[i][j+1]
+			}
+		}
+	}
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case am[i] == bm[j]:
+			steps = append(steps, step{spanKeep, p + i, p + j})
+			i++
+			j++
+		case d[i+1][j] >= d[i][j+1]:
+			steps = append(steps, step{spanDel, p + i, -1})
+			i++
+		default:
+			steps = append(steps, step{spanIns, -1, p + j})
+			j++
+		}
+	}
+	for ; i < n; i++ {
+		steps = append(steps, step{spanDel, p + i, -1})
+	}
+	for ; j < m; j++ {
+		steps = append(steps, step{spanIns, -1, p + j})
+	}
+	for i := 0; i < s; i++ {
+		steps = append(steps, step{spanKeep, len(ar) - s + i, len(br) - s + i})
+	}
+
+	var spans []span
+	for _, st := range steps {
+		kind := st.kind
+		var r model.Run
+		if kind == spanIns {
+			r = b
+			r.Text = string(br[st.r])
+		} else {
+			r = a
+			r.Text = string(ar[st.l])
+		}
+		if n := len(spans); n > 0 && spans[n-1].kind == kind {
+			spans[n-1].runs[len(spans[n-1].runs)-1].Text += r.Text
+			continue
+		}
+		spans = append(spans, span{kind: kind, runs: []model.Run{r}})
+	}
+	return spans
+}
+
+// runSpansCoarse diffs two run sequences whole-run at a time
+// (equality = text + formatting signature). Fallback for paragraphs
+// too large for the character DP.
+func runSpansCoarse(a, b []model.Run) []span {
 	n, m := len(a), len(b)
 	d := make([][]int32, n+1)
 	for i := range d {
@@ -339,7 +659,6 @@ func runSpans(a, b []model.Run) []span {
 		for k < len(steps) && steps[k].kind == kind {
 			s := steps[k]
 			if kind == spanKeep {
-				sp.lrun = a[s.l]
 				sp.runs = append(sp.runs, a[s.l])
 			} else if kind == spanDel {
 				sp.runs = append(sp.runs, a[s.l])

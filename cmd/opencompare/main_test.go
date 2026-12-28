@@ -83,3 +83,44 @@ func TestReportOutput(t *testing.T) {
 		})
 	}
 }
+
+type onReport func([]byte) (int, error)
+
+func (w onReport) Write(b []byte) (int, error) { return w(b) }
+
+func TestInputChangesDuringReport(t *testing.T) {
+	original, err := os.ReadFile(filepath.Join("..", "..", "testdata", "original.docx"))
+	if os.IsNotExist(err) {
+		t.Skip("run go run ./cmd/genfixtures first")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	revised, err := os.ReadFile(filepath.Join("..", "..", "testdata", "format-only.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"left.docx", "right.docx"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(file string, data []byte) string {
+				path := filepath.Join(dir, file)
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			left, right := write("left.docx", original), write("right.docx", original)
+			out := write("out.docx", []byte("previous"))
+			var stderr bytes.Buffer
+			stdout := onReport(func(b []byte) (int, error) { write(name, revised); return len(b), nil })
+			code := run([]string{"--format=json", "--out", out, left, right}, stdout, &stderr)
+			if code != 3 || !strings.Contains(stderr.String(), "out of date") {
+				t.Fatalf("exit %d, stderr %s", code, stderr.String())
+			}
+			if data, err := os.ReadFile(out); err != nil || string(data) != "previous" {
+				t.Fatal("previous export overwritten", err)
+			}
+		})
+	}
+}

@@ -49,15 +49,31 @@ func alignTransfers(ops []model.Op, left, right *model.Document, strategy Strate
 	out := ops[:0]
 	for _, b := range ops {
 		out = append(out, b)
-		if len(out) < 3 {
+		if len(out) < 3 || b.Kind != model.OpInsert && b.Kind != model.OpDelete {
 			continue
 		}
-		i := len(out) - 3
-		a, k := out[i], out[i+1]
-		if k.Left < 0 || k.Right < 0 || !(a.Kind == model.OpInsert && b.Kind == model.OpDelete ||
-			a.Kind == model.OpDelete && b.Kind == model.OpInsert) {
+		// Gap alignment emits deletions before insertions on both passes.
+		// Ignore unrelated one-sided edits in the other reading when
+		// looking for the nearest neighbor on either side of the anchor.
+		opposite := model.OpInsert
+		if b.Kind == model.OpInsert {
+			opposite = model.OpDelete
+		}
+		mid := len(out) - 2
+		for mid > 0 && out[mid].Kind == opposite {
+			mid--
+		}
+		if mid < 1 || out[mid].Left < 0 || out[mid].Right < 0 {
 			continue
 		}
+		i := mid - 1
+		for i >= 0 && out[i].Kind == b.Kind {
+			i--
+		}
+		if i < 0 || out[i].Kind != opposite {
+			continue
+		}
+		a, k := out[i], out[mid]
 		l, r := max(a.Left, b.Left), max(a.Right, b.Right)
 		x, y := left.Blocks[l], right.Blocks[r]
 		u, v := left.Blocks[k.Left], right.Blocks[k.Right]
@@ -68,9 +84,10 @@ func alignTransfers(ops []model.Op, left, right *model.Document, strategy Strate
 		if k.Kind == model.OpModify {
 			removed := extraWords(u.Text, y.Text)
 			if len(moveWords(removed)) > moveWordThreshold && removed == extraWords(v.Text, x.Text) {
-				out[i] = pair(min(l, k.Left), min(r, k.Right))
-				out[i+1] = pair(max(l, k.Left), max(r, k.Right))
-				out = out[:i+2]
+				copy(out[i:mid-1], out[i+1:mid])
+				out[mid-1] = pair(min(l, k.Left), min(r, k.Right))
+				out[mid] = pair(max(l, k.Left), max(r, k.Right))
+				out = out[:len(out)-1]
 			}
 			continue
 		}
@@ -86,7 +103,10 @@ func alignTransfers(ops []model.Op, left, right *model.Document, strategy Strate
 		if a.Kind == model.OpDelete {
 			del, ins = ins, del
 		}
-		out[i], out[i+1], out[i+2] = del, other, ins
+		// Move only the participating endpoints adjacent to the anchor.
+		copy(out[i:mid-1], out[i+1:mid])
+		copy(out[mid+2:], out[mid+1:])
+		out[mid-1], out[mid], out[mid+1] = del, other, ins
 	}
 	return out
 }

@@ -46,8 +46,15 @@ func CheckRedline(cs *model.ChangeSet) error {
 	if left.DeletedTables || cs.Right.DeletedTables {
 		return fmt.Errorf("resolve existing deleted Word tables before exporting another redline")
 	}
-	for _, op := range paragraphOps(cs) {
+	ops := paragraphOps(cs)
+	marks := paragraphBreaks(ops)
+	for i, op := range ops {
 		if op.Kind == model.OpKeep {
+			// A trailing insertion or deletion can put the break revision
+			// on the preceding paragraph even when its text is unchanged.
+			if marks[i] != "" && (left.Blocks[op.Left].Protected || cs.Right.Blocks[op.Right].Protected) {
+				return fmt.Errorf("cannot change a paragraph mark inside a protected block content control")
+			}
 			continue
 		}
 		var a, b model.Block
@@ -79,6 +86,9 @@ func CheckRedline(cs *model.ChangeSet) error {
 			}
 			return fmt.Errorf("%s left paragraph #%d: %w", op.Kind, op.Left, err)
 		}
+	}
+	if left.PendingRevisions || cs.Right.PendingRevisions {
+		return fmt.Errorf("resolve existing tracked changes in the input documents before exporting another redline")
 	}
 	return nil
 }
@@ -130,7 +140,7 @@ func TrackedChanges(left *model.Document, cs *model.ChangeSet, outPath string) e
 		return fmt.Errorf("open %s: %w", left.Path, err)
 	}
 	defer zr.Close()
-	return newRedline(cs).renderPackage(&zr.Reader, outPath)
+	return Plan(cs).renderPackage(&zr.Reader, outPath)
 }
 
 // Write renders from the verified preview input. Do not
@@ -176,6 +186,7 @@ func (plan *Redline) renderPackage(zr *zip.Reader, outPath string) error {
 		return fmt.Errorf("document.xml has no w:body")
 	}
 
+	useCurrentRunProperties(body)
 	if err := plan.applyChanges(body); err != nil {
 		return err
 	}

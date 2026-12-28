@@ -10,10 +10,10 @@ import (
 	"github.com/bauernkonig/open-compare/internal/model"
 )
 
-// Reserve moved passages before token alignment. Otherwise the longest
+// Plan reserves moved passages before token alignment. Otherwise the longest
 // common subsequence often keeps the moved sentence and marks only the
 // shorter text it crossed. Both export paths use the same script.
-func newRedline(cs *model.ChangeSet) *Redline {
+func Plan(cs *model.ChangeSet) *Redline {
 	plan := &Redline{cs: cs, ops: paragraphOps(cs), edits: make(map[*model.Block][]region)}
 	if cs.Stats.Moves == 0 {
 		return plan
@@ -225,4 +225,41 @@ func (r *revisions) moveMarkers(s span) (string, *node, *node) {
 	start.attrs = append(start.attrs, xml.Attr{Name: xml.Name{Space: wordNS, Local: "name"}, Value: fmt.Sprintf("OpenCompareMove%d", s.moveID)})
 	end := wEl(kind+"RangeEnd", start.attrs[0])
 	return kind, start, end
+}
+
+// MoveOnly reports whether the only edits are moves
+// and the spaces around them. Match the desktop's review of these spans.
+func (plan *Redline) MoveOnly(op model.Op) bool {
+	if len(op.MovedFrom)+len(op.MovedTo) == 0 {
+		return false
+	}
+	// A trailing deletion and insertion may share one Word paragraph.
+	// Inspect only the spans belonging to this side of the replacement.
+	paragraph := op
+	last := plan.ops[len(plan.ops)-1]
+	if last.Kind == model.OpModify && (op.Left == last.Left || op.Right == last.Right) {
+		paragraph = last
+	}
+	var key *model.Block
+	if paragraph.Left >= 0 {
+		key = &plan.cs.Left.Blocks[paragraph.Left]
+		if paragraph.Right >= 0 && key.Style != plan.paragraphStyle(key, &plan.cs.Right.Blocks[paragraph.Right]) {
+			return false
+		}
+	} else {
+		key = &plan.cs.Right.Blocks[paragraph.Right]
+	}
+	for _, region := range plan.edits[key] {
+		for _, s := range region.content {
+			if s.moveID != 0 || s.kind == spanKeep || s.kind == spanIns && op.Right < 0 || s.kind == spanDel && op.Left < 0 {
+				continue
+			}
+			for _, run := range s.runs {
+				if strings.TrimSpace(run.Text) != "" {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }

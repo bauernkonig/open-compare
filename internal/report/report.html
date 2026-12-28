@@ -54,9 +54,9 @@
     {{if .Stats.Moves}}<p>Green double strikethrough marks the original wording. A green double underline marks its new location. Follow either link to jump to the other.</p>{{end}}
   </header>
   {{if not .Differ}}<p>No changes found under this engine.</p>{{end}}
-  {{range .Changes}}{{if ne .Kind "keep"}}
+  {{range $i, $change := .Changes}}{{if ne .Kind "keep"}}
   <article>
-    <h2>{{if or .MovedFrom .MovedTo}}<span class="move">Moved{{if eq .Kind "modify"}} text in modified paragraph{{end}}</span>{{else if eq .Kind "modify"}}Modified · {{percent .Similarity}} word overlap{{else if eq .Kind "insert"}}Inserted{{else}}Deleted{{end}}</h2>
+    <h2>{{if or .MovedFrom .MovedTo}}<span class="move">Moved{{if and (eq .Kind "modify") (not (index $.MoveOnly $i))}} text in modified paragraph{{end}}</span>{{else if eq .Kind "modify"}}Modified · {{percent .Similarity}} word overlap{{else if eq .Kind "insert"}}Inserted{{else}}Deleted{{end}}</h2>
     {{if ge .LeftIndex 0}}<section class="old"><small>Original {{.LeftKind}} #{{.LeftIndex}}</small>
       {{$p := index $.Before .LeftIndex}}{{if not $p.Table}}<p class="move" dir="auto" {{template "layout" $p.Layout}}>{{range pieces $p "insert" .MovedFrom}}{{if .Move.ID}}<a id="from-{{.Move.ID}}" href="#to-{{.Move.ID}}" title="Move {{.Move.ID}} to revised paragraph #{{.Move.OtherBlock}}">{{template "runs" .Runs}}</a>{{else}}{{template "runs" .Runs}}{{end}}{{end}}</p>{{else}}{{template "block" (index $.Original .LeftIndex)}}{{end}}
     </section>{{end}}

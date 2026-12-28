@@ -258,3 +258,46 @@ func TestMoveAcrossRunBoundaries(t *testing.T) {
 		t.Fatalf("move lost markup or formatting: %s", data)
 	}
 }
+
+func TestUnresolvedBodyRevisions(t *testing.T) {
+	const clause = "Funds are due in thirty calendar days."
+	moved := "<w:p><w:moveFrom>" + textRun(clause) + "</w:moveFrom>" + textRun("Terms") + "</w:p>" +
+		"<w:p><w:moveTo>" + textRun(clause) + "</w:moveTo></w:p>"
+	inserted := "<w:p><w:ins>" + textRun("Terms") + "</w:ins></w:p>"
+	deleted := "<w:p><w:del><w:r><w:delText>old</w:delText></w:r></w:del>" + textRun("Terms") + "</w:p>"
+	for _, tc := range []struct{ name, old, current string }{
+		{"deleted move destination", moved, cellText("Terms")},
+		{"kept insertion", inserted, cellText("Terms")},
+		{"kept deletion", deleted, cellText("Terms")},
+		{"nested in table", tableXML([]string{inserted}), tableXML([]string{cellText("Terms")})},
+		{"paragraph style", "<w:p><w:pPr><w:pPrChange><w:pPr><w:pStyle w:val=\"Old\"/></w:pPr></w:pPrChange></w:pPr>" + textRun("Terms") + "</w:p>", cellText("Terms")},
+		{"paragraph mark", "<w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr>" + textRun("Terms") + "</w:p>", cellText("Terms")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left, right := testDocx(t, tc.old+cellText("End")), testDocx(t, tc.current+cellText("End"))
+			for _, pair := range [][2]*model.Document{{left, right}, {right, left}} {
+				cs := diff.Compare(pair[0], pair[1], diff.StructuralStrategy{})
+				if _, preview := Preview(cs); len(preview) == 0 {
+					t.Fatal("comparison must remain available")
+				}
+				if err := CheckRedline(cs); err == nil || !strings.Contains(err.Error(), "resolve") {
+					t.Fatalf("preflight: %v", err)
+				}
+				if err := TrackedChanges(cs.Left, cs, filepath.Join(t.TempDir(), "out.docx")); err == nil {
+					t.Fatal("exported pre-existing revisions")
+				}
+			}
+		})
+	}
+}
+
+func TestBreakOnProtectedParagraph(t *testing.T) {
+	locked := wrapControl("1", "<w:lock w:val=\"sdtContentLocked\"/>", cellText("Terms"))
+	a, b := testDocx(t, locked), testDocx(t, locked+cellText("End"))
+	for _, docs := range [][2]*model.Document{{a, b}, {b, a}} {
+		cs := diff.Compare(docs[0], docs[1], diff.StructuralStrategy{})
+		if err := CheckRedline(cs); err == nil || !strings.Contains(err.Error(), "protected") {
+			t.Fatalf("unsafe paragraph break: %v", err)
+		}
+	}
+}

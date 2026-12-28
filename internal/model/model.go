@@ -208,11 +208,12 @@ type Block struct {
 
 // Document is an extracted document ready for comparison.
 type Document struct {
-	Path          string
-	Format        string // "docx", "odt", "pdf"
-	Blocks        []Block
-	DeletedTables bool              // wholly deleted tables have no visible block
-	HyperlinkIDs  map[string]string // external target -> relationship ID in this document
+	Path             string
+	Format           string // "docx", "odt", "pdf"
+	Blocks           []Block
+	PendingRevisions bool              // unresolved content revisions in the Word body
+	DeletedTables    bool              // wholly deleted tables have no visible block
+	HyperlinkIDs     map[string]string // external target -> relationship ID in this document
 }
 
 // OpKind describes what happened to a pair of blocks.

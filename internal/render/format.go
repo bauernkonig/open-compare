@@ -114,6 +114,23 @@ func formatSpans(spans []span, original []model.Run, inherit bool) {
 	}
 }
 
+// Use current character formatting for both copied and rebuilt runs.
+// Keeping the previous properties would make Reject All restore an
+// unrelated edit. Splitting runs would also duplicate revision IDs.
+func useCurrentRunProperties(n *node) {
+	if n.name.Space == wordNS && n.name.Local == "rPr" {
+		n.children = slices.DeleteFunc(n.children, func(child *node) bool {
+			return child.name.Space == wordNS && child.name.Local == "rPrChange"
+		})
+		return
+	}
+	for _, child := range n.children {
+		if len(child.children) > 0 {
+			useCurrentRunProperties(child)
+		}
+	}
+}
+
 // Match the extractor's visible runs, including those inside fields,
 // hyperlinks and content controls. Never transplant XML from the revised
 // package, whose style, numbering and relationship IDs are unrelated.
@@ -153,17 +170,6 @@ func (r *revisions) indexFormats(p *node, block model.Block) error {
 				return fmt.Errorf("original Word run changed since comparison")
 			}
 			if props := findChild(n, "rPr"); props != nil {
-				// Splitting a run must not duplicate earlier revisions or
-				// attach their authors and IDs to newly inserted wording.
-				if findChild(props, "rPrChange") != nil {
-					current := wEl("rPr", props.attrs...)
-					for _, prop := range props.children {
-						if prop.name.Local != "rPrChange" {
-							current.children = append(current.children, prop)
-						}
-					}
-					props = current
-				}
 				r.formats[&runs[0]] = props
 			}
 			runs = runs[1:]

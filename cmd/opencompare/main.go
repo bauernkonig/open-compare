@@ -21,7 +21,7 @@ import (
 	"os"
 
 	"github.com/bauernkonig/open-compare/internal/diff"
-	"github.com/bauernkonig/open-compare/internal/render"
+	"github.com/bauernkonig/open-compare/internal/model"
 	"github.com/bauernkonig/open-compare/internal/report"
 	"github.com/bauernkonig/open-compare/internal/service"
 )
@@ -59,7 +59,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	cs, strategy, err := service.Compare(flags.Arg(0), flags.Arg(1), *engine)
+	var cs *model.ChangeSet
+	var export func(string) error
+	var err error
+	if *out != "" {
+		cs, export, err = service.CompareForExport(flags.Arg(0), flags.Arg(1), *engine)
+	} else {
+		cs, _, err = service.Compare(flags.Arg(0), flags.Arg(1), *engine)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		if errors.Is(err, service.ErrUnknownEngine) {
@@ -74,15 +81,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "html":
 			err = report.HTML(stdout, cs)
 		default:
-			_, err = io.WriteString(stdout, report.Text(cs, strategy.Name()))
+			_, err = io.WriteString(stdout, report.Text(cs, cs.Engine))
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "error writing report:", err)
 			return 3
 		}
 	}
-	if *out != "" {
-		if err := render.TrackedChanges(cs.Left, cs, *out); err != nil {
+	if export != nil {
+		if err := export(*out); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 3
 		}

@@ -206,3 +206,49 @@ func TestMoveReports(t *testing.T) {
 		t.Error(text)
 	}
 }
+
+func TestMoveOnlySummaries(t *testing.T) {
+	const clause = "The buyer will pay within thirty days."
+	doc := func(paras ...string) *model.Document {
+		d := &model.Document{}
+		for _, p := range paras {
+			d.Blocks = append(d.Blocks, model.Block{Text: p})
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		name        string
+		left, right *model.Document
+		modified    string
+		raw         int
+	}{
+		{"within paragraph", doc(clause + " Intro."), doc("Intro. " + clause), "0", 1},
+		{"paragraph transfer", doc("Intro. "+clause, "Terms."), doc("Intro.", "Terms. "+clause), "0", 2},
+		{"move plus edit", doc(clause + " Intro."), doc("New Intro. " + clause), "1", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := diff.Compare(tc.left, tc.right, diff.StructuralStrategy{})
+			var html bytes.Buffer
+			if err := HTML(&html, cs); err != nil {
+				t.Fatal(err)
+			}
+			text := Text(cs, cs.Engine)
+			if !strings.Contains(text, "modified: "+tc.modified) || !strings.Contains(text, "Move 1") || !strings.Contains(html.String(), "<dt>Modified</dt><dd>"+tc.modified+"</dd>") {
+				t.Error(text)
+			}
+			if tc.modified == "0" && strings.Contains(text, "[~]") {
+				t.Error("duplicate modification")
+			}
+			if d := From(cs, cs.Engine); d.Stats.Moves != 1 || d.Stats.Modified != tc.raw {
+				t.Fatal(d.Stats)
+			}
+		})
+	}
+}
+
+func TestConsoleTruncatesAtCharacterBoundary(t *testing.T) {
+	prefix := strings.Repeat("a", 199) + "€"
+	if got := oneLine(prefix + "0"); got != prefix+"..." {
+		t.Fatal(got)
+	}
+}

@@ -54,14 +54,13 @@ func compareWith(leftPath, rightPath, engineName string, read func(string) (*mod
 }
 
 // GenerateRedline compares the two documents and writes a tracked-changes
-// .docx derived from the left document. The left document must be .docx;
-// render.TrackedChanges errors otherwise and that error is surfaced as-is.
+// .docx derived from the verified original Word package.
 func GenerateRedline(leftPath, rightPath, engineName, outPath string) error {
-	cs, _, err := Compare(leftPath, rightPath, engineName)
+	_, export, err := CompareForExport(leftPath, rightPath, engineName)
 	if err != nil {
 		return err
 	}
-	return render.TrackedChanges(cs.Left, cs, outPath)
+	return export(outPath)
 }
 
 // Report attaches the desktop export state to the shared comparison.

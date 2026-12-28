@@ -85,7 +85,7 @@ func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
 		return nil, fmt.Errorf("parse document.xml: %w", err)
 	}
 
-	doc := &model.Document{Path: path, Format: "docx"}
+	doc := &model.Document{Path: path, Format: "docx", PendingRevisions: hasRevisions(docRoot.Body.Children)}
 	if len(links) > 0 {
 		doc.HyperlinkIDs = make(map[string]string)
 		for id, target := range links {
@@ -115,6 +115,31 @@ func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
 		doc.Blocks = append(doc.Blocks, blk)
 	})
 	return doc, nil
+}
+
+// Inspect even the nodes omitted from the current reading. The original
+// package supplies unchanged content to the redline, where Reject All
+// would otherwise also undo unrelated revisions. A deleted paragraph
+// mark on either side also changes the number of visible paragraphs.
+// The renderer takes the current run properties for rPrChange.
+func hasRevisions(children []rawChild) bool {
+	for i := range children {
+		child := &children[i]
+		if child.XMLName.Space == wordNS {
+			switch child.XMLName.Local {
+			case elIns, elDel, "moveFrom", "moveTo", "moveFromRangeStart", "moveFromRangeEnd",
+				"moveToRangeStart", "moveToRangeEnd", "cellIns", "cellDel", "cellMerge",
+				"pPrChange", "sectPrChange", "tblPrChange", "tblGridChange", "tblPrExChange",
+				"trPrChange", "tcPrChange", "numberingChange",
+				"customXmlInsRangeStart", "customXmlDelRangeStart", "customXmlMoveFromRangeStart", "customXmlMoveToRangeStart":
+				return true
+			}
+		}
+		if len(child.Children) > 0 && hasRevisions(child.Children) {
+			return true
+		}
+	}
+	return false
 }
 
 // rawChild is a loosely-typed XML element used while walking document.xml.

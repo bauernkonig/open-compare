@@ -63,6 +63,11 @@ func TestOriginalRunBoundariesSurviveCoalescing(t *testing.T) {
 
 func TestEditInheritsCurrentRunPropertiesOnly(t *testing.T) {
 	left := testDocx(t, `<w:p><w:r><w:rPr><w:highlight w:val="yellow"/><w:rPrChange w:id="42" w:author="Editor"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>Pay on Monday.</w:t></w:r></w:p>`)
+	// Reject All must not restore historical character formatting in a
+	// paragraph copied verbatim from the original package.
+	if kept := renderPair(t, left, left); strings.Contains(kept, "rPrChange") || !strings.Contains(kept, "highlight") || strings.Contains(kept, "<w:i>") {
+		t.Fatal(kept)
+	}
 	right := testDocx(t, cellText("Pay on Friday."))
 	xml := renderPair(t, left, right)
 	if strings.Count(xml, `w:highlight w:val="yellow"`) != 4 || strings.Contains(xml, "rPrChange") || strings.Contains(xml, "<w:i>") {

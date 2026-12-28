@@ -33,30 +33,39 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 	"cellRuns": cellRuns,
 }).Parse(htmlSource))
 
-// JSON v1 keeps the original block totals. In human-readable summaries
-// a whole paragraph move replaces the two one-sided entries.
-func wholeMove(text string, moves []model.MoveRange) bool {
-	return len(moves) == 1 && strings.TrimSpace(text[:moves[0].Start]) == "" && strings.TrimSpace(text[moves[0].End:]) == ""
-}
-
-func reviewStats(cs *model.ChangeSet) model.Stats {
+// JSON v1 preserves ordered block totals. Human summaries count moves
+// once, retaining any additional edits in the same paragraph.
+func reviewStats(cs *model.ChangeSet, plan *render.Redline) (model.Stats, []bool) {
 	st := cs.Stats
-	for _, op := range cs.Ops {
-		if op.Kind == model.OpDelete && wholeMove(cs.Left.Blocks[op.Left].Text, op.MovedFrom) {
-			st.Deleted--
+	only := make([]bool, len(cs.Ops))
+	if st.Moves == 0 {
+		return st, only
+	}
+	if plan == nil {
+		plan = render.Plan(cs)
+	}
+	for i, op := range cs.Ops {
+		if !plan.MoveOnly(op) {
+			continue
 		}
-		if op.Kind == model.OpInsert && wholeMove(cs.Right.Blocks[op.Right].Text, op.MovedTo) {
+		only[i] = true
+		switch op.Kind {
+		case model.OpModify:
+			st.Modified--
+		case model.OpDelete:
+			st.Deleted--
+		case model.OpInsert:
 			st.Inserted--
 		}
 	}
-	return st
+	return st, only
 }
 
 // HTML writes a standalone changes-only report. Keep all document content
 // in text contexts so html/template escapes it, including the input paths.
 func HTML(w io.Writer, cs *model.ChangeSet) error {
 	data := From(cs, cs.Engine)
-	_, preview := render.Preview(cs)
+	plan, preview := render.Preview(cs)
 	original := make([]render.PreviewParagraph, len(cs.Left.Blocks))
 	revised := make([]render.PreviewParagraph, len(cs.Right.Blocks))
 	for _, p := range preview {
@@ -67,13 +76,14 @@ func HTML(w io.Writer, cs *model.ChangeSet) error {
 			revised[p.RightIndex] = p
 		}
 	}
-	st := reviewStats(cs)
-	data.Stats.Inserted, data.Stats.Deleted = st.Inserted, st.Deleted
+	st, only := reviewStats(cs, plan)
+	data.Stats.Modified, data.Stats.Inserted, data.Stats.Deleted = st.Modified, st.Inserted, st.Deleted
 	return htmlReport.Execute(w, struct {
 		Data
 		Original, Revised []model.Block
 		Before, After     []render.PreviewParagraph
-	}{data, cs.Left.Blocks, cs.Right.Blocks, original, revised})
+		MoveOnly          []bool
+	}{data, cs.Left.Blocks, cs.Right.Blocks, original, revised, only})
 }
 
 // Text renders the change set as a plain-text report.
@@ -86,7 +96,7 @@ func Text(cs *model.ChangeSet, engine string) string {
 	fmt.Fprintf(&b, "Right:  %s (%s, %d blocks)\n", cs.Right.Path, cs.Right.Format, len(cs.Right.Blocks))
 	fmt.Fprintf(&b, "Engine: %s\n\n", engine)
 
-	st := reviewStats(cs)
+	st, only := reviewStats(cs, nil)
 	fmt.Fprintf(&b, "Summary\n")
 	fmt.Fprintf(&b, "-------\n")
 	fmt.Fprintf(&b, "kept: %d  modified: %d  inserted: %d  deleted: %d\n",
@@ -99,7 +109,7 @@ func Text(cs *model.ChangeSet, engine string) string {
 	fmt.Fprintf(&b, "Changes\n")
 	fmt.Fprintf(&b, "-------\n")
 	shown := 0
-	for _, op := range cs.Ops {
+	for i, op := range cs.Ops {
 		if op.Kind == model.OpKeep {
 			continue
 		}
@@ -107,6 +117,9 @@ func Text(cs *model.ChangeSet, engine string) string {
 		for _, m := range op.MovedFrom {
 			fmt.Fprintf(&b, "\n[>] Move %d · paragraph #%d -> #%d\n    %s\n",
 				m.ID, op.Left, m.OtherBlock, oneLine(cs.Left.Blocks[op.Left].Text[m.Start:m.End]))
+		}
+		if only[i] {
+			continue
 		}
 		switch op.Kind {
 		case model.OpModify:
@@ -122,16 +135,10 @@ func Text(cs *model.ChangeSet, engine string) string {
 			}
 		case model.OpDelete:
 			lb := cs.Left.Blocks[op.Left]
-			if wholeMove(lb.Text, op.MovedFrom) {
-				continue
-			}
 			fmt.Fprintf(&b, "\n[-] %s #%d deleted\n", kindLabel(lb.Kind), op.Left)
 			fmt.Fprintf(&b, "    - %s\n", oneLine(lb.Text))
 		case model.OpInsert:
 			rb := cs.Right.Blocks[op.Right]
-			if wholeMove(rb.Text, op.MovedTo) {
-				continue
-			}
 			fmt.Fprintf(&b, "\n[+] %s #%d inserted\n", kindLabel(rb.Kind), op.Right)
 			fmt.Fprintf(&b, "    + %s\n", oneLine(rb.Text))
 		}
@@ -217,7 +224,13 @@ func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	const max = 200
 	if len(s) > max {
-		return s[:max] + "..."
+		n := 0
+		for i := range s {
+			if n == max {
+				return s[:i] + "..."
+			}
+			n++
+		}
 	}
 	return s
 }

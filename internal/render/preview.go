@@ -172,7 +172,7 @@ func (p *PreviewParagraph) appendSpans(spans []span) {
 // paragraph for a trailing deletion and insertion. Each original and
 // revised index still points to exactly one rendered paragraph.
 func Preview(cs *model.ChangeSet) (*Redline, []PreviewParagraph) {
-	plan := newRedline(cs)
+	plan := Plan(cs)
 	paragraphs := make([]PreviewParagraph, 0, len(plan.ops))
 	marks := paragraphBreaks(plan.ops)
 	for i, op := range plan.ops {

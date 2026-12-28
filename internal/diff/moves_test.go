@@ -16,6 +16,10 @@ func TestMoves(t *testing.T) {
 	}{
 		{"paragraph", doc(seven, "X", "Y"), doc("X", "Y", seven), seven},
 		{"swap with short paragraph", doc(seven, "A"), doc("A", seven), seven},
+		{"swap after unrelated edit", doc("X", seven, "A"), doc("Y", "A", seven), seven},
+		{"swap before unrelated edit", doc("A", seven, "X"), doc(seven, "A", "Y"), seven},
+		{"swap amid unrelated edits", doc("X", seven, "A", "J"), doc("Y", "A", seven, "K"), seven},
+		{"transfer amid unrelated edits", doc("X", "Intro. "+seven, "Terms.", "J"), doc("Y", "Intro.", "Terms. "+seven, "K"), seven},
 		{"six words", doc("one two three four five six", "A", "B"), doc("A", "B", "one two three four five six"), ""},
 		{"punctuation", doc("one two — three four five six !", "A", "B"), doc("A", "B", "one two — three four five six !"), ""},
 		{"sentence", doc(seven + " " + long), doc(long + " " + seven), seven},
@@ -36,14 +40,30 @@ func TestMoves(t *testing.T) {
 			for _, s := range Strategies() {
 				for _, pair := range [][2]*model.Document{{tc.a, tc.b}, {tc.b, tc.a}} {
 					cs := Compare(pair[0], pair[1], s)
+					l, r := 0, 0
 					var from, to string
 					for _, op := range cs.Ops {
+						if op.Left >= 0 {
+							if op.Left != l {
+								t.Fatalf("left block %d, want %d in %+v", op.Left, l, cs.Ops)
+							}
+							l++
+						}
+						if op.Right >= 0 {
+							if op.Right != r {
+								t.Fatalf("right block %d, want %d in %+v", op.Right, r, cs.Ops)
+							}
+							r++
+						}
 						for _, m := range op.MovedFrom {
 							from += cs.Left.Blocks[op.Left].Text[m.Start:m.End]
 						}
 						for _, m := range op.MovedTo {
 							to += cs.Right.Blocks[op.Right].Text[m.Start:m.End]
 						}
+					}
+					if l != len(cs.Left.Blocks) || r != len(cs.Right.Blocks) {
+						t.Fatalf("lost blocks in %+v", cs.Ops)
 					}
 					if from != tc.want || to != tc.want || (cs.Stats.Moves == 1) != (tc.want != "") {
 						t.Fatalf("%s: moved %q -> %q, want %q, ops %+v", s.Name(), from, to, tc.want, cs.Ops)

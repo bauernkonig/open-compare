@@ -36,10 +36,32 @@ type preview struct {
 	files       map[string][sha256.Size]byte
 }
 
+// CompareForExport binds CLI output to the bytes used for the comparison.
+// The caller can finish writing the report before attempting a Word export.
+func CompareForExport(left, right, engine string) (*model.ChangeSet, func(string) error, error) {
+	p := &preview{left: left, right: right, files: make(map[string][sha256.Size]byte)}
+	cs, _, err := compareWith(left, right, engine, p.read)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := render.CheckRedline(cs); err != nil {
+		return cs, func(string) error { return err }, nil
+	}
+	p.redline = render.Plan(cs)
+	return cs, p.export, nil
+}
+
 func (s *PreviewSession) Compare(left, right, engine string) (Report, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.current = nil
+	for _, path := range []string{left, right} {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".docx", ".pdf":
+		default:
+			return Report{}, fmt.Errorf("unsupported preview input %q. Choose a DOCX or PDF file", path)
+		}
+	}
 	s.sequence++
 	p := &preview{id: strconv.FormatUint(s.sequence, 10), files: make(map[string][sha256.Size]byte)}
 	cs, _, err := compareWith(left, right, engine, p.read)
@@ -74,7 +96,7 @@ func (p *preview) read(path string) (*model.Document, error) {
 		h := sha256.New()
 		doc, err = extract.ReadPDF(path, io.TeeReader(f, h))
 		copy(sum[:], h.Sum(nil))
-	case ".docx":
+	case ".docx", ".docm":
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return nil, readErr
@@ -86,7 +108,7 @@ func (p *preview) read(path string) (*model.Document, error) {
 		}
 		doc, err = extract.ReadDocx(path, z)
 	default:
-		return nil, fmt.Errorf("unsupported preview input %q. Choose a DOCX or PDF file", path)
+		return extract.Extract(path)
 	}
 	if err != nil {
 		return nil, err
@@ -114,16 +136,22 @@ func (s *PreviewSession) Export(id, outPath string) error {
 	if p == nil || p.id != id {
 		return ErrStalePreview
 	}
+	err := p.export(outPath)
+	if errors.Is(err, ErrStalePreview) {
+		s.current = nil
+	}
+	return err
+}
+
+func (p *preview) export(outPath string) error {
 	left, right := p.left, p.right
 	if right != left {
 		if err := p.verify(right); err != nil {
-			s.current = nil
 			return err
 		}
 	}
 	data, err := os.ReadFile(left)
 	if err != nil || sha256.Sum256(data) != p.files[left] {
-		s.current = nil
 		return fmt.Errorf("%s: %w", left, ErrStalePreview)
 	}
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))

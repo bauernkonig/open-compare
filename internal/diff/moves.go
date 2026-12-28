@@ -46,67 +46,93 @@ func alignTransfers(ops []model.Op, left, right *model.Document, strategy Strate
 		}
 		return model.Op{Kind: model.OpModify, Left: l, Right: r, Similarity: wordSimilarity(sortedWords(a.Text), sortedWords(b.Text))}
 	}
+	// Look on both diagonals before displacing a match. Gap alignment
+	// lists deletions first in both directions, so the first crossing
+	// encountered would depend on which document is the original.
+	type crossing struct {
+		i, j  int
+		other model.Op
+	}
+	paired := func(op model.Op) bool { return op.Left >= 0 && op.Right >= 0 }
 	out := ops[:0]
-	for _, b := range ops {
-		out = append(out, b)
-		if len(out) < 3 || b.Kind != model.OpInsert && b.Kind != model.OpDelete {
+	for len(ops) > 0 {
+		k := ops[0]
+		ops = ops[1:]
+		if !paired(k) || len(out) == 0 || len(ops) == 0 || paired(out[len(out)-1]) || paired(ops[0]) {
+			out = append(out, k)
 			continue
 		}
-		// Gap alignment emits deletions before insertions on both passes.
-		// Ignore unrelated one-sided edits in the other reading when
-		// looking for the nearest neighbor on either side of the anchor.
-		opposite := model.OpInsert
-		if b.Kind == model.OpInsert {
-			opposite = model.OpDelete
-		}
-		mid := len(out) - 2
-		for mid > 0 && out[mid].Kind == opposite {
-			mid--
-		}
-		if mid < 1 || out[mid].Left < 0 || out[mid].Right < 0 {
-			continue
-		}
-		i := mid - 1
-		for i >= 0 && out[i].Kind == b.Kind {
-			i--
-		}
-		if i < 0 || out[i].Kind != opposite {
-			continue
-		}
-		a, k := out[i], out[mid]
-		l, r := max(a.Left, b.Left), max(a.Right, b.Right)
-		x, y := left.Blocks[l], right.Blocks[r]
 		u, v := left.Blocks[k.Left], right.Blocks[k.Right]
-		if !moveParagraph(x) || !moveParagraph(y) || !moveParagraph(u) || !moveParagraph(v) ||
-			len(moveWords(u.Text)) <= moveWordThreshold {
+		if !moveParagraph(u) || !moveParagraph(v) || len(moveWords(u.Text)) <= moveWordThreshold ||
+			k.Kind == model.OpModify && len(moveWords(v.Text)) <= moveWordThreshold {
+			out = append(out, k)
 			continue
 		}
-		if k.Kind == model.OpModify {
-			removed := extraWords(u.Text, y.Text)
-			if len(moveWords(removed)) > moveWordThreshold && removed == extraWords(v.Text, x.Text) {
-				copy(out[i:mid-1], out[i+1:mid])
-				out[mid-1] = pair(min(l, k.Left), min(r, k.Right))
-				out[mid] = pair(max(l, k.Left), max(r, k.Right))
-				out = out[:len(out)-1]
+		find := func(before, after model.OpKind) (crossing, bool) {
+			// Ignore unrelated one-sided edits in the other reading.
+			i, j := len(out)-1, 0
+			for i >= 0 && out[i].Kind == after {
+				i--
 			}
+			for j < len(ops) && ops[j].Kind == before {
+				j++
+			}
+			if i < 0 || out[i].Kind != before || j == len(ops) || ops[j].Kind != after {
+				return crossing{}, false
+			}
+			l, r := max(out[i].Left, ops[j].Left), max(out[i].Right, ops[j].Right)
+			x, y := left.Blocks[l], right.Blocks[r]
+			if !moveParagraph(x) || !moveParagraph(y) {
+				return crossing{}, false
+			}
+			if k.Kind == model.OpModify {
+				removed := extraWords(u.Text, y.Text)
+				return crossing{i, j, model.Op{Left: l, Right: r}},
+					len(moveWords(removed)) > moveWordThreshold && removed == extraWords(v.Text, x.Text)
+			}
+			// Any ordinary modification can compete for the anchor,
+			// even if it would be too weak to displace it on its own.
+			other := pair(l, r)
+			return crossing{i, j, other}, other.Kind == model.OpKeep || other.Similarity >= modifyThreshold
+		}
+		c, forward := find(model.OpDelete, model.OpInsert)
+		d, backward := find(model.OpInsert, model.OpDelete)
+		// Two plausible crossings give no reason to abandon the
+		// aligned context (e.g. a repeated clause with a unique suffix).
+		if forward == backward {
+			out = append(out, k)
 			continue
 		}
-		// For an exact swap, prefer the eligible paragraph over
-		// a short alternative. Preserve strong neighboring edits.
-		other := pair(l, r)
-		if other.Kind == model.OpKeep && len(moveWords(x.Text)) > moveWordThreshold ||
-			other.Kind == model.OpModify && other.Similarity < 0.6 {
+		if backward {
+			c = d
+		}
+		// Only a short exact alternative or a strong neighboring edit
+		// warrants moving a whole matched paragraph.
+		if k.Kind == model.OpKeep {
+			other := c.other
+			if other.Kind == model.OpKeep && len(moveWords(left.Blocks[other.Left].Text)) > moveWordThreshold ||
+				other.Kind == model.OpModify && other.Similarity < 0.6 {
+				out = append(out, k)
+				continue
+			}
+		}
+		// Remove only the participating endpoints. Leave intervening
+		// one-sided edits in their original order on either side.
+		copy(out[c.i:], out[c.i+1:])
+		out = out[:len(out)-1]
+		copy(ops[1:c.j+1], ops[:c.j])
+		ops = ops[1:]
+		if k.Kind == model.OpModify {
+			l, r := c.other.Left, c.other.Right
+			out = append(out, pair(min(l, k.Left), min(r, k.Right)), pair(max(l, k.Left), max(r, k.Right)))
 			continue
 		}
 		del := model.Op{Kind: model.OpDelete, Left: k.Left, Right: -1}
 		ins := model.Op{Kind: model.OpInsert, Left: -1, Right: k.Right}
-		if a.Kind == model.OpDelete {
+		if forward {
 			del, ins = ins, del
 		}
-		// Move only the participating endpoints adjacent to the anchor.
-		copy(out[i:mid-1], out[i+1:mid])
-		copy(out[mid+2:], out[mid+1:])
-		out[mid-1], out[mid], out[mid+1] = del, other, ins
+		out = append(out, del, c.other, ins)
 	}
 	return out
 }
@@ -142,6 +168,8 @@ type passage struct {
 }
 
 type windows struct{ from, to []position }
+
+func (w *windows) occurrences() int { return len(w.from) + len(w.to) }
 
 type position struct {
 	*passage
@@ -180,8 +208,9 @@ func (p position) changed(n int) bool {
 	return count*2 > n
 }
 
-// Cancel matching occurrences in the same paragraph first. Pair the
-// remainder in document order, consuming each occurrence at most once.
+// Cancel matching occurrences in the same paragraph first. For
+// indistinguishable occurrences, document order is a convention only.
+// A more distinctive window can still establish a longer match.
 func (w *windows) pairs(yield func(position, position) bool) {
 	a, b := w.from[:0], w.to[:0]
 	x, y := w.from, w.to
@@ -207,8 +236,9 @@ func (w *windows) pairs(yield func(position, position) bool) {
 }
 
 type moveCandidate struct {
-	from, to position
-	count    int
+	from, to  position
+	count     int
+	frequency int
 }
 
 // Only index changed paragraphs. Keep per-window occurrence lists so
@@ -268,13 +298,22 @@ func detectMoves(ops []model.Op, left, right *model.Document, strategy Strategy)
 
 	var candidates []moveCandidate
 	for _, w := range index {
+	nextPair:
 		for x, y := range w.pairs {
 			// An unaligned replacement gap alone is no evidence of motion.
 			if x.gap == y.gap && x.op != y.op {
 				continue
 			}
-			if x.at > 0 && y.at > 0 && x.keys[x.at-1] == y.keys[y.at-1] {
-				continue
+			// A distinctive continuation (for example, an amount) may
+			// identify a different pair than the shared opening words.
+			// Recover a repeated prefix only from a less frequent window.
+			// For equal frequencies the earlier window already leads.
+			for x.at > 0 && y.at > 0 && x.keys[x.at-1] == y.keys[y.at-1] {
+				if w.occurrences() >= x.keys[x.at-1].occurrences() {
+					continue nextPair
+				}
+				x.at--
+				y.at--
 			}
 			// Extend through repeated boilerplate even if a different
 			// occurrence of an interior window was paired first.
@@ -287,16 +326,33 @@ func detectMoves(ops []model.Op, left, right *model.Document, strategy Strategy)
 				if !rotated(x, y, n, fold) {
 					continue
 				}
-			} else if (n != len(x.words) || n != len(y.words)) && (!x.changed(n) || !y.changed(n)) {
+			} else if !x.changed(n) || !y.changed(n) {
 				continue
 			}
-			candidates = append(candidates, moveCandidate{x, y, n})
+			candidates = append(candidates, moveCandidate{x, y, n, w.occurrences()})
 		}
 	}
-	// Prefer complete passages to overlapping fragments. Break ties by
-	// document position so IDs do not depend on map iteration order.
+	// Text mode may have two spellings. Use the same one for ties
+	// regardless of which document was supplied first.
+	spelling := func(c moveCandidate) string {
+		return min(c.from.key(c.count), c.to.key(c.count))
+	}
 	slices.SortFunc(candidates, func(a, b moveCandidate) int {
-		return cmp.Or(cmp.Compare(b.count, a.count), cmp.Compare(a.from.op, b.from.op), cmp.Compare(a.from.at, b.from.at))
+		if a.count != b.count {
+			return cmp.Compare(b.count, a.count)
+		}
+		// A rotation has evidence from the text it crossed within
+		// the same paragraph. Prefer it to a coincidental copy.
+		if localA, localB := a.from.op == a.to.op, b.from.op == b.to.op; localA != localB {
+			if localA {
+				return -1
+			}
+			return 1
+		}
+		// A narrower group of matching occurrences carries more
+		// context. Within a group pairs follow both documents' order.
+		return cmp.Or(cmp.Compare(a.frequency, b.frequency), strings.Compare(spelling(a), spelling(b)),
+			cmp.Compare(a.from.op, b.from.op), cmp.Compare(a.from.at, b.from.at))
 	})
 	selected := candidates[:0]
 	for _, c := range candidates {

@@ -257,27 +257,32 @@ func TestEditScriptOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cs := Compare(tc.left, tc.right, TextStrategy{})
-			l, r := 0, 0
-			for _, op := range cs.Ops {
-				wantL, wantR := l, r
-				if op.Kind == model.OpInsert {
-					wantL = -1
-				} else {
-					l++
-				}
-				if op.Kind == model.OpDelete {
-					wantR = -1
-				} else {
-					r++
-				}
-				if op.Left != wantL || op.Right != wantR {
-					t.Fatalf("op %+v, want indexes (%d,%d)", op, wantL, wantR)
-				}
-			}
-			if l != len(tc.left.Blocks) || r != len(tc.right.Blocks) {
-				t.Fatalf("visited %d/%d blocks", l, r)
-			}
+			checkEditScriptOrder(t, cs)
 		})
+	}
+}
+
+func checkEditScriptOrder(t *testing.T, cs *model.ChangeSet) {
+	t.Helper()
+	l, r := 0, 0
+	for _, op := range cs.Ops {
+		wantL, wantR := l, r
+		if op.Kind == model.OpInsert {
+			wantL = -1
+		} else {
+			l++
+		}
+		if op.Kind == model.OpDelete {
+			wantR = -1
+		} else {
+			r++
+		}
+		if op.Left != wantL || op.Right != wantR {
+			t.Fatalf("op %+v, want indexes (%d,%d)", op, wantL, wantR)
+		}
+	}
+	if l != len(cs.Left.Blocks) || r != len(cs.Right.Blocks) {
+		t.Fatalf("visited %d/%d blocks", l, r)
 	}
 }
 

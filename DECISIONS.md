@@ -66,3 +66,19 @@ throughout the exported body so Reject All cannot restore old run formatting.
 Keep the input files intact. Revisit this restriction when tests show how to
 handle earlier revisions while preserving both readings, including deleted
 paragraph marks, moves and nested tables.
+
+## 08 · Stop incomplete Word comparisons before reporting
+
+A changed footer or a footnote transferred to another obligation can
+change a contract while every body paragraph still matches. Until the
+report and renderer can represent these changes, both engines check
+referenced Word parts before returning any result for a DOCX pair.
+Compare stored wording and paragraph anchors independent of relationship
+IDs, run splits and package paths. Never follow external references.
+
+The note check uses paragraph text, occurrence and byte offset. This can
+refuse a comparison after an unrelated edit in that paragraph. Relax the
+check only with evidence that a note still qualifies the same text in
+both readings. Keep the body-only report schema and mixed-format behavior
+unchanged. Pending revisions in parts copied verbatim can affect Accept
+All and Reject All, so they also prevent export.

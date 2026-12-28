@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document comparison · Open Compare</title>
+<style>
+  * { box-sizing: border-box }
+  body { max-width: 62rem; margin: auto; padding: 4vw; font: 1rem/1.55 system-ui, sans-serif; color: #1c2937; overflow-wrap: anywhere }
+  header { border-top: .25rem solid #225a61; padding-top: 1rem }
+  h1 { font: 2.25rem/1.1 Georgia, serif; margin: .5rem 0 1.25rem }
+  h2 { font-size: 1rem; margin: 0 0 .6rem }
+  small, dt { color: #415665 }
+  dl { display: flex; gap: 1rem 2rem; flex-wrap: wrap; margin: 1.5rem 0 }
+  dt { font-size: .85rem }
+  dd { margin: 0; font-size: 1.4rem; font-variant-numeric: tabular-nums }
+  article { padding: 1.4rem 0; border-top: 1px solid #ced7dc; break-inside: avoid }
+  section { padding: .5rem 1rem; margin-top: .5rem; border-left: .2rem solid }
+  .old { background: #fff5f2; border-color: #a13d29 }
+  .new { background: #f5f9ff; border-color: #2159a7 }
+  h2 .move, .move dd, .move a { color: #008000 }
+  .move a { text-decoration-style: double; text-underline-offset: .16em }
+  .old .move a { text-decoration-line: line-through }
+  .move a:target { background: #e2f8de }
+  p { font: 1.125rem/1.55 Georgia, serif; white-space: pre-wrap; margin: .25rem 0 }
+  section { overflow-x: auto }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem }
+  td { border: 1px solid #aab9bf; padding: .3rem .6rem; vertical-align: top }
+  td p { min-height: 1.5em }
+  @media print { body { padding: 0; font-size: 10pt } p { font-size: 11pt } }
+</style>
+{{define "runs"}}{{range .}}
+  {{- if or .Bold .Italic .Underline .Strike (font .Font) (color .Color) .Size -}}
+    <span style="{{if .Bold}}font-weight:bold;{{end}}{{if .Italic}}font-style:italic;{{end}}{{if or .Underline .Strike}}text-decoration:{{if .Underline}}underline {{end}}{{if .Strike}}line-through{{end}};{{end}}{{if font .Font}}font-family:'{{.Font}}',serif;{{end}}{{if and (gt .Size 0.0) (le .Size 200.0)}}font-size:{{.Size}}pt;{{end}}{{if color .Color}}color:#{{.Color}};{{end}}">{{.Text}}</span>
+  {{- else -}}{{.Text}}{{- end -}}
+{{end}}{{end}}
+{{define "layout"}}{{with .}}style="{{if .Align}}text-align:{{.Align}};{{end}}{{if .Left}}margin-inline-start:min({{.Left}}pt,35%);{{end}}{{if .Right}}margin-inline-end:min({{.Right}}pt,35%);{{end}}{{if .FirstLine}}text-indent:{{.FirstLine}}pt;{{end}}{{if .Before}}margin-top:{{.Before}}pt;{{end}}{{if .After}}margin-bottom:{{.After}}pt;{{end}}"{{end}}{{end}}
+{{define "block"}}{{if .Table}}
+<table><tbody>{{range .Table.Rows}}<tr>{{range .}}{{if ge .RowSpan 0}}<td{{if gt .RowSpan 1}} rowspan="{{.RowSpan}}"{{end}}{{if gt .ColumnSpan 1}} colspan="{{.ColumnSpan}}"{{end}}>{{range .Blocks}}{{template "block" .}}{{end}}</td>{{end}}{{end}}</tr>{{end}}</tbody></table>
+{{else}}<p dir="auto">{{template "runs" (cellRuns .)}}</p>{{end}}{{end}}
+<main>
+  <header>
+    <small>Open Compare · {{.Engine}} engine</small>
+    <h1>Document comparison</h1>
+    <div><strong>Original</strong> · <bdi>{{.Left.Path}}</bdi> · {{.Left.Blocks}} blocks</div>
+    <div><strong>Revised</strong> · <bdi>{{.Right.Path}}</bdi> · {{.Right.Blocks}} blocks</div>
+    <dl>
+      <div><dt>Unchanged blocks</dt><dd>{{percent .Stats.Similarity}}</dd></div>
+      <div><dt>Kept</dt><dd>{{.Stats.Kept}}</dd></div>
+      <div><dt>Modified</dt><dd>{{.Stats.Modified}}</dd></div>
+      <div><dt>Inserted</dt><dd>{{.Stats.Inserted}}</dd></div>
+      <div><dt>Deleted</dt><dd>{{.Stats.Deleted}}</dd></div>
+      {{if .Stats.Moves}}<div class="move"><dt>Moves</dt><dd>{{.Stats.Moves}}</dd></div>{{end}}
+    </dl>
+    {{if .Stats.Moves}}<p>Green double strikethrough marks the original wording. A green double underline marks its new location. Follow either link to jump to the other.</p>{{end}}
+  </header>
+  {{if not .Differ}}<p>No changes found under this engine.</p>{{end}}
+  {{range $i, $change := .Changes}}{{if ne .Kind "keep"}}
+  <article>
+    <h2>{{if or .MovedFrom .MovedTo}}<span class="move">Moved{{if and (eq .Kind "modify") (not (index $.MoveOnly $i))}} text in modified paragraph{{end}}</span>{{else if eq .Kind "modify"}}Modified · {{percent .Similarity}} word overlap{{else if eq .Kind "insert"}}Inserted{{else}}Deleted{{end}}</h2>
+    {{if ge .LeftIndex 0}}<section class="old"><small>Original {{.LeftKind}} #{{.LeftIndex}}</small>
+      {{$p := index $.Before .LeftIndex}}{{if not $p.Table}}<p class="move" dir="auto" {{template "layout" $p.Layout}}>{{range pieces $p "insert" .MovedFrom}}{{if .Move.ID}}<a id="from-{{.Move.ID}}" href="#to-{{.Move.ID}}" title="Move {{.Move.ID}} to revised paragraph #{{.Move.OtherBlock}}">{{template "runs" .Runs}}</a>{{else}}{{template "runs" .Runs}}{{end}}{{end}}</p>{{else}}{{template "block" (index $.Original .LeftIndex)}}{{end}}
+    </section>{{end}}
+    {{if ge .RightIndex 0}}<section class="new"><small>Revised {{.RightKind}} #{{.RightIndex}}</small>
+      {{$p := index $.After .RightIndex}}{{if not $p.Table}}<p class="move" dir="auto" {{template "layout" $p.Layout}}>{{range pieces $p "delete" .MovedTo}}{{if .Move.ID}}<a id="to-{{.Move.ID}}" href="#from-{{.Move.ID}}" title="Move {{.Move.ID}} from original paragraph #{{.Move.OtherBlock}}">{{template "runs" .Runs}}</a>{{else}}{{template "runs" .Runs}}{{end}}{{end}}</p>{{else}}{{template "block" (index $.Revised .RightIndex)}}{{end}}
+    </section>{{end}}
+  </article>
+  {{end}}{{end}}
+</main>
+</html>

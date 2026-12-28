@@ -10,3 +10,6 @@ testdata/
 frontend/node_modules/
 frontend/dist/
 *.local
+
+# Wails frontend install marker
+frontend/package.json.md5

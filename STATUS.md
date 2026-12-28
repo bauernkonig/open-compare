@@ -1,147 +1,118 @@
-# STATUS REPORT — Phase 1 complete, Phase 2 handoff
+# Open Compare status
 
-**For:** next worker (Phase 2). **Last updated:** 2026-12-20.
-**Phase 1:** DONE — merged as PR #2 (`e838576`), CI green.
-**Phase 2:** NOT STARTED — see § Phase 2 below. Recommended: JSON/HTML reports.
+## 27 December 2026 · Integration review
 
-## Phase 1 — what shipped
+[PR #4](https://github.com/bauernkonig/open-compare/pull/4) targets `main`
+from `gui/wails-shell`. Its application snapshot `2623efb` and workflow
+commit `921718d` have the same Git trees as local `2b499a7` and `714570f`,
+respectively. Both histories start from `5c4f925`. The reviewed code is
+`cd56af1`. The remaining commit updates documentation. See the PR for
+[checks](https://github.com/bauernkonig/open-compare/pull/4/checks) and
+the merge commit. Use the integrated `main` for new work as described in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-Character-level diff in modified paragraphs (`internal/render/tracked.go`):
+Three independent reviews covered matching, Word output and the desktop
+and CLI paths. The fixes protect paragraph marks inside locked controls,
+prevent pending revisions from changing the two readings, and verify both
+CLI inputs before export. Moves beside unrelated edits remain paired in
+the regression cases. Desktop, console and HTML summaries count pure
+moves once while JSON v1 retains the ordered block operations.
 
-- `charSpans` is now a **two-level diff**: token LCS first
-  (word/whitespace/punctuation tokens, split at formatting boundaries),
-  then character-level refinement (`charPairSpans`) only inside paired
-  tokens with matching formatting and Levenshtein similarity ≥ 0.6.
-- Dissimilar words replace whole — no interior-letter stitching
-  (`January → February` was keeping `uary` under pure char LCS).
-- Token DP cap 25M cells (`maxSpanDPCells`) → whole-run fallback
-  (`runSpansCoarse`).
-- Bug fixed: keep groups emitted only the last run; all runs now emitted.
-- Tests: `internal/render/char_test.go` (reconstruction invariants,
-  whole-token, char-refined typo, formatting, empty sides, XML fragments).
+### Verification of the reviewed code
 
-## Gates — all cleared
+- `make check`, 120 top-level Go race tests with no skips, 32 frontend
+  tests, TypeScript, Vite, Wails vet and two tagged race tests passed.
+  The arm64 app packaged and passed signature verification with the
+  same SDK workaround and linker warning recorded below.
+- All four 500-edit audits passed before and after the fixes. Each had
+  308 operations and six moves. The structural runs had 192 modifications
+  and the text runs had 170. The sparse edit regression passed through
+  10,000 paragraphs. Repeated or ambiguous clauses can still produce
+  different pairings when reversed.
+- The Wails Go methods and CLI agreed on shared report fields and all
+  19 DOCX parts in each case. The parts also matched the previous baseline
+  after normalizing revision timestamps. This check bypassed native dialogs.
+- Word for Mac opened two fresh copies of the forward structural desktop
+  backend export without repair. With the full document selected, Accept
+  matched the revised control (294 blocks) and Reject matched the original
+  (281 blocks). `verify_word.py` found no remaining revisions. The other
+  three cases have XML checks only. Windows, individual move decisions
+  and visual pagination remain open.
 
-| Gate | Evidence |
-|---|---|
-| `make check` (gofmt, vet, fixtures, tests) | green locally, re-verified 2026-12-20 |
-| CI `fmt / vet / test` | pass (run 50560917457) |
-| CI build matrix: ubuntu amd64/arm64, macOS amd64/arm64, windows amd64 | all pass |
-| PR + branch protection | PR #2 merged, merge commit `e838576` |
-| Manual check | redline `w:delText` fragments are whole words (`January`, `thirty`, `30`); `textutil` round-trip reproduces right doc; CLI exit 1 on differing docs |
+### Performance across the review fixes
 
-Local `main` is at `e838576`, tree clean. Stale local/remote branch
-`core/char-level-diff` (`edc5290`) still exists post-merge; safe to
-delete — `main` is source of truth.
+Five serial runs per version on the same Mac, using [TESTING.md](TESTING.md).
+The first series showed slower comparison, alignment and desktop medians.
+Six additional runs per version alternating which binary went first reduced
+those differences to 0.5%, 0.2% and 0.5%. Export allocations rose from
+55.25 to 55.56 MB per operation with input verification.
 
-## Project
+| Workload | Before, ms | After, ms | Alternating runs, before → after, ms |
+| --- | ---: | ---: | ---: |
+| Agreement comparison | 12.87 | 13.67 | 15.48 → 15.56 |
+| Alignment | 7.91 | 8.98 | 9.41 → 9.43 |
+| Preview | 16.27 | 16.15 | — |
+| Desktop backend | 28.86 | 30.75 | 33.58 → 33.73 |
+| Through DOCX export | 43.55 | 42.10 | — |
+| 5,000 clauses, edits at both ends | 1.81 | 1.77 | — |
+| 2,000 clauses, full rewrite | 16.82 | 15.92 | — |
 
-Go document-compare tool for legal professionals. Compare .docx/.pdf
-(any combination), report changes, emit tracked-changes .docx.
-Backend-first; GUI later. Locked decisions:
+## What works
 
-- Diff engines: `structural` (default, formatting-aware) + `text`,
-  pluggable via `diff.Strategy`.
-- Hybrid extraction: pure Go for docx, LibreOffice headless sidecar
-  for legacy `.doc` (deferred).
-- Output priority: tracked changes (real `w:ins`/`w:del`).
-- GUI: Wails v2 + React, **Phase 3** (see `.gitignore`).
-- MVP lock: char-level diff ✓ + JSON/HTML reports + GUI;
-  tables/`.odt`/`.doc` → v1.1.
+- The CLI and macOS desktop app compare DOCX and text-bearing PDF inputs
+  locally. They share structural and text comparison. Mixed formats use text.
+- Word output supports tracked text, formatting, paragraph breaks, linked
+  moves, nested tables and edits inside compatible controls. Body text moves
+  require at least seven words. Review shows moves in green.
+- The desktop can search, filter, navigate and export the full reviewed
+  comparison. The CLI produces text, JSON v1 and standalone HTML reports.
 
-## Current state
+## Earlier evidence for the local baseline
 
-All tests pass, `go vet` clean, `gofmt` clean.
+Tests used a separate checkout with the same 98 project files, an Apple
+M4 Max, macOS 27.0.1, Go 1.27.5, Node 22.17.0, npm 11.6.2, Wails 2.17.4,
+Poppler and Python 3.14.6. See [reproduction steps](TESTING.md).
 
-| Piece | State |
-|---|---|
-| `internal/model` | done — Document/Block/Run/ChangeSet/Op |
-| `internal/extract/docx.go` | done — stdlib OOXML parser, runs+formatting+style, skips pre-existing w:del content |
-| `internal/extract/pdf.go` | done — pdftotext sidecar, blank-line paragraph split + single-newline fallback |
-| `internal/extract/odt.go`, `legacy.go` | stubs — `ErrNotImplemented`, need LibreOffice headless |
-| `internal/diff` | done — prefix/suffix trim + LCS DP (25M-cell cap), greedy best-similarity modify pairing (Dice, threshold 0.35), ops emitted in right-doc order, cross-format auto-downgrade to text matching |
-| `internal/report` | **console text only** — Phase 2 target |
-| `internal/render/tracked.go` | done — stdlib XML DOM, w:del/w:ins/w:delText + paragraph-mark marks; modified paragraphs use two-level token+char diff |
-| `cmd/opencompare` | done — flags before positional args, exit codes 0/1/2 |
-| `cmd/genfixtures` | done — writes testdata/{original,modified,format-only}.docx |
+| Check | Result |
+| --- | --- |
+| Go | `make check` passed. 115 top-level tests passed under the race detector, with no skipped test cases. |
+| Desktop | 32 frontend tests, TypeScript and Vite build, Wails vet and two tagged top-level tests under the race detector passed. |
+| Production builds | All five CLI targets compiled. The macOS arm64 app built, packaged and passed local signature verification. |
+| Agreement | All 500 edits passed in both engines and directions. Each run contained 308 operations and six paired moves. |
+| Desktop backend parity | A temporary test invoked the Wails Go methods directly on all four runs. Shared report fields and every exported DOCX part matched the CLI after ignoring revision timestamps. |
+| Microsoft Word for Mac 16.100.1 | The forward structural desktop backend export opened without repair. Accept All matched the revised control (294 blocks). Reject All matched the original control (281 blocks). Both passed `verify_word.py` with no remaining revisions. |
 
-## Phase 2 — recommended scope: JSON/HTML reports
+The Word checks used separate copies and clean controls saved in the same
+compatibility mode. They cover the verifier's text, formatting and structure
+checks. This run did not exercise the native Open Compare pickers, visual
+pagination or Word for Windows.
 
-Why this next: only remaining MVP backend piece before the Phase 3
-GUI; stdlib-only; no `soffice`/`pdftotext` dependency; the GUI will
-consume the same JSON later.
+The desktop build used the macOS 26 SDK and a temporary adapter that read
+the OS and build versions via `sw_vers` because Wails could not read them
+via `sysctl` in the test environment. The linker warned about a macOS 13
+Go object and a macOS 11 link target. Older macOS versions remain unverified.
 
-### Decisions needed before coding (ask owner, don't guess)
+## Local baseline reference performance
 
-1. CLI shape: `--format text|json|html` to stdout, or file flags
-   (`--json`, `--html`)? Does `--quiet` still suppress?
-2. JSON schema: stable contract? Include block texts + op kind +
-   similarity + stats + engine + paths. Decide on `ElemIndex`
-   (renderer-internal) and a schema `version` field.
-3. HTML: inline CSS only (stdlib, no external assets)? Include
-   keep blocks or changes-only, like the text report?
+Medians of five serial runs per benchmark. MB means decimal megabytes
+allocated per operation. The figures give a local comparison point, not
+a release threshold. Measure the base and candidate on the same host.
 
-### Acceptance (propose, then lock)
+| Workload | ms/op | MB/op | Allocations/op |
+| --- | ---: | ---: | ---: |
+| Agreement comparison including extraction | 13.77 | 14.32 | 121,480 |
+| Agreement alignment only | 8.25 | 8.99 | 58,924 |
+| Agreement preview only | 15.92 | 36.09 | 95,613 |
+| Desktop backend through report | 30.06 | 50.62 | 217,109 |
+| Comparison through DOCX export | 41.67 | 55.24 | 273,064 |
+| 500 rewritten clauses | 2.18 | 2.95 | 20,173 |
+| 4,999 clauses, edits at both ends | 1.71 | 4.29 | 80,036 |
+| 5,000 clauses, edits at both ends | 1.69 | 4.29 | 80,052 |
+| 2,000 clauses, scattered edits | 0.90 | 1.89 | 33,810 |
+| 2,000 clauses, full rewrite | 17.46 | 11.27 | 78,207 |
 
-- `report.JSON` and `report.HTML` beside `report.Text`, all consuming
-  the same `ChangeSet` (diff runs once).
-- HTML escapes all document text; JSON is valid and round-trippable
-  (`encoding/json`).
-- New `internal/report/*_test.go` — package currently has no tests.
-  Prefer golden files for both formats.
-- Exit codes unchanged (0 equivalent, 1 differ, 2 usage).
-- `make check` green; PR + green CI; update this file + README.
-
-### Non-goals for Phase 2
-
-- Tables/`.odt`/`.doc` (v1.1), PDF fidelity, GUI (Phase 3).
-- Char-level detail inside JSON/HTML ops unless owner asks — block
-  level matches `report.Text` today.
-- No new dependencies (Go stdlib only).
-
-### Deferred alternatives (with reasons)
-
-- **Table redlining** — needs cell-aware OOXML mapping + model
-  change (cross-silo, `CONTRIBUTING.md`); heavier than reports.
-- **LibreOffice sidecar** — `soffice` not installed; external
-  dependency, blocked on install.
-- **PDF fidelity** — text-only is accepted v1 limitation.
-
-## Environment notes
-
-- Go 1.26.2 darwin/arm64. `pdftotext` present. **`soffice` NOT
-  installed** — LibreOffice sidecar work needs
-  `brew install --cask libreoffice` (or defer).
-- `testdata/` is gitignored; regenerate with `go run ./cmd/genfixtures`.
-  Tests skip silently without fixtures — `make check` regenerates first.
-- Redline verification trick: macOS `textutil -convert txt -stdout
-  file.docx` parses output; python `zipfile`+`xml.dom.minidom` for
-  XML validity. Round-trip test in `internal/render/tracked_test.go`
-  is the real gate.
-
-## Gotchas discovered (don't rediscover)
-
-- `encoding/xml` strips xmlns declarations during parse — serializer
-  re-declares used namespaces on root; original prefixes recovered by
-  regex on raw document header (`xmlnsRe`).
-- Deleted paragraphs remain in XML as empty `w:p` (runs are w:delText)
-  — extractor keeps them, round-trip test filters empties.
-- Op order = output document order. Renderer appends elements in op
-  order, so any reordering in diff must preserve right-doc sequence.
-- Diff DP memory: common prefix/suffix trimmed first; middle > 25M
-  cells degrades to bulk delete+insert.
-- Tokenizer splits `(30)` into `(`, `30`, `)` — parentheses stay
-  kept tokens across word/number changes.
-- `charPairSpans` assumes `sameFormat(a, b)`; caller checks it.
-  Raising/lowering `charRefineThreshold` (0.6) changes word-vs-char
-  granularity — keep tests for both sides of the threshold.
-
-## Quick commands
-
-```sh
-go build -o bin/opencompare ./cmd/opencompare
-go run ./cmd/genfixtures
-go test ./...
-./bin/opencompare --out testdata/redline.docx testdata/original.docx testdata/modified.docx  # exit 1 = docs differ, expected
-make check   # CI parity: fmt, vet, fixtures, tests
-```
+The 5,000-clause regression kept 4,998 blocks and isolated both edits.
+Very dense changes can still exceed the alignment budget. PDF layout,
+scans without OCR, DOC and ODT remain outside current support. See
+[Word limitations](README.md#tracked-changes-rendering) and the
+[earlier engineering notes](docs/history.md) for compatibility history.

@@ -4,6 +4,11 @@ Open Compare compares DOCX files and text-bearing PDFs locally. The CLI
 and macOS desktop app share a Go comparison engine. Both can produce a
 tracked-changes document when the original is a DOCX.
 
+For development, start with the [project status](STATUS.md) and
+[roadmap](ROADMAP.md). See the [contribution workflow](CONTRIBUTING.md),
+[agent instructions](AGENTS.md), [architecture](ARCHITECTURE.md),
+[decisions](DECISIONS.md) and [test guide](TESTING.md).
+
 ## Status
 
 | Feature                  | State |

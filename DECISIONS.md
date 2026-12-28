@@ -28,7 +28,7 @@ before changing a contract.
 
 Derive the tracked DOCX from the original package. Keep supported revision
 semantics reversible and block edits that would discard unsupported content.
-Check that desktop exports still refer to the reviewed inputs. Keep client
+Check that exports still refer to the compared inputs. Keep client
 data local and use the attributed public agreement for regression testing.
 Expand export support when a fixture proves both readings survive in Word.
 
@@ -55,3 +55,14 @@ XML projections give quick regression coverage. Native Word saves also
 exercise Word's interpretation of moves, paragraph marks and table
 properties. Compare with unedited controls saved in the same Word version
 to account for save-time normalization. Record the version and any gaps.
+
+## 07 · Isolate the new redline from earlier revisions
+
+On 27 December 2026, [PR #4](https://github.com/bauernkonig/open-compare/pull/4)
+review reproduced a deleted obligation surviving inside an earlier tracked
+move. Resolve existing body content and structural revisions in both inputs
+before export. Comparison remains available. Use current character properties
+throughout the exported body so Reject All cannot restore old run formatting.
+Keep the input files intact. Revisit this restriction when tests show how to
+handle earlier revisions while preserving both readings, including deleted
+paragraph marks, moves and nested tables.

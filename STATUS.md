@@ -1,18 +1,61 @@
 # Open Compare status
 
-## 27 December 2026 · Local baseline
+## 27 December 2026 · Integration review
 
-The tested application snapshot is `2b499a7`, based on `5c4f925` on
-`gui/wails-shell`. The workflow documentation follows it in a separate
-commit. At the time of verification, [PR #4](https://github.com/bauernkonig/open-compare/pull/4)
-was open at `5c4f925` against `main` at `fff5d96`. The new snapshot has
-local evidence only. Earlier CI runs do not cover it.
+[PR #4](https://github.com/bauernkonig/open-compare/pull/4) targets `main`
+from `gui/wails-shell`. Its application snapshot `2623efb` and workflow
+commit `921718d` have the same Git trees as local `2b499a7` and `714570f`,
+respectively. Both histories start from `5c4f925`. The reviewed code is
+`cd56af1`. The remaining commit updates documentation. See the PR for
+[checks](https://github.com/bauernkonig/open-compare/pull/4/checks) and
+the merge commit. Use the integrated `main` for new work as described in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-**Integration owner** is the Open Compare project lead thread. Use the
-[workflow](CONTRIBUTING.md) to start independent work and the
-[roadmap](ROADMAP.md) for priorities. Until integration, use the commit
-containing these instructions as the base for dependent changes. Verify
-the actual checkout before starting a feature.
+Three independent reviews covered matching, Word output and the desktop
+and CLI paths. The fixes protect paragraph marks inside locked controls,
+prevent pending revisions from changing the two readings, and verify both
+CLI inputs before export. Moves beside unrelated edits remain paired in
+the regression cases. Desktop, console and HTML summaries count pure
+moves once while JSON v1 retains the ordered block operations.
+
+### Verification of the reviewed code
+
+- `make check`, 120 top-level Go race tests with no skips, 32 frontend
+  tests, TypeScript, Vite, Wails vet and two tagged race tests passed.
+  The arm64 app packaged and passed signature verification with the
+  same SDK workaround and linker warning recorded below.
+- All four 500-edit audits passed before and after the fixes. Each had
+  308 operations and six moves. The structural runs had 192 modifications
+  and the text runs had 170. The sparse edit regression passed through
+  10,000 paragraphs. Repeated or ambiguous clauses can still produce
+  different pairings when reversed.
+- The Wails Go methods and CLI agreed on shared report fields and all
+  19 DOCX parts in each case. The parts also matched the previous baseline
+  after normalizing revision timestamps. This check bypassed native dialogs.
+- Word for Mac opened two fresh copies of the forward structural desktop
+  backend export without repair. With the full document selected, Accept
+  matched the revised control (294 blocks) and Reject matched the original
+  (281 blocks). `verify_word.py` found no remaining revisions. The other
+  three cases have XML checks only. Windows, individual move decisions
+  and visual pagination remain open.
+
+### Performance across the review fixes
+
+Five serial runs per version on the same Mac, using [TESTING.md](TESTING.md).
+The first series showed slower comparison, alignment and desktop medians.
+Six additional runs per version alternating which binary went first reduced
+those differences to 0.5%, 0.2% and 0.5%. Export allocations rose from
+55.25 to 55.56 MB per operation with input verification.
+
+| Workload | Before, ms | After, ms | Alternating runs, before → after, ms |
+| --- | ---: | ---: | ---: |
+| Agreement comparison | 12.87 | 13.67 | 15.48 → 15.56 |
+| Alignment | 7.91 | 8.98 | 9.41 → 9.43 |
+| Preview | 16.27 | 16.15 | — |
+| Desktop backend | 28.86 | 30.75 | 33.58 → 33.73 |
+| Through DOCX export | 43.55 | 42.10 | — |
+| 5,000 clauses, edits at both ends | 1.81 | 1.77 | — |
+| 2,000 clauses, full rewrite | 16.82 | 15.92 | — |
 
 ## What works
 
@@ -24,7 +67,7 @@ the actual checkout before starting a feature.
 - The desktop can search, filter, navigate and export the full reviewed
   comparison. The CLI produces text, JSON v1 and standalone HTML reports.
 
-## Evidence for the baseline
+## Earlier evidence for the local baseline
 
 Tests used a separate checkout with the same 98 project files, an Apple
 M4 Max, macOS 27.0.1, Go 1.27.5, Node 22.17.0, npm 11.6.2, Wails 2.17.4,
@@ -49,7 +92,7 @@ the OS and build versions via `sw_vers` because Wails could not read them
 via `sysctl` in the test environment. The linker warned about a macOS 13
 Go object and a macOS 11 link target. Older macOS versions remain unverified.
 
-## Reference performance
+## Local baseline reference performance
 
 Medians of five serial runs per benchmark. MB means decimal megabytes
 allocated per operation. The figures give a local comparison point, not

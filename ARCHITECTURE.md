@@ -67,7 +67,9 @@ ordinary token alignment and emits native Word move ranges.
 plan, its ID and fingerprints of both inputs. Replacing an input or
 engine dismisses the review. Export verifies the ID and source contents.
 Filters affect navigation only. A stale preview requires a new comparison.
-An ordinary save failure can be retried. CLI JSON excludes desktop state.
+An ordinary save failure can be retried. The CLI uses `CompareForExport`
+for `--out`. Both entry points fingerprint the bytes they compare and
+render from the verified original package. CLI JSON excludes desktop state.
 
 **Word fidelity.** Rejecting revisions must recover the original reading.
 Accepting them must recover the revised reading for supported structural

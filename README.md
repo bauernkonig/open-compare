@@ -59,6 +59,10 @@ go run ./cmd/genfixtures
 
 Scripts that previously handled failures as `1` should check for `3`.
 An output error takes precedence even if the CLI has printed a report.
+When you request a redline, both interfaces check the input files again
+before export. If either changed after comparison, compare again. The CLI
+returns 3 and leaves any previous redline in place.
+
 Choose a separate redline path. Both interfaces refuse to overwrite
 either input, including hard links, and reject symbolic link destinations.
 They write a private temporary file alongside the destination and replace
@@ -88,6 +92,10 @@ the shell opens that file before Open Compare starts.
 - **HTML** shows the summary and changed blocks only. The report
   includes its own styles, escapes document text and paths, and
   requires no external assets or scripts.
+
+The desktop, HTML and console summaries count each move once. They
+count an additional modification only when the paragraph also has a
+separate edit, such as a changed word or paragraph style.
 
 Each top-level Word table counts as one block. The console lists added
 and removed rows and identifies edited cells by row, column and block
@@ -327,6 +335,12 @@ verbatim, so the output inherits the original document's look.
 
 Known v1 limitations:
 
+- Resolve existing tracked changes on copies of both inputs before
+  exporting a new redline. Comparison remains available. Pending text,
+  move, paragraph and table revisions in either document body can make
+  the two readings unsafe, even in unchanged content. For character
+  formatting, the new redline uses the current properties and omits
+  earlier run formatting history. Keep the originals for that history.
 - Structural table export requires two DOCX files. Unsupported table
   layouts still have a text-only preview. Export can stop for pending
   row revisions and when a new or removed row contains fields,

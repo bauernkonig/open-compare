@@ -209,9 +209,16 @@ type Block struct {
 // WordStory represents a header/footer transition or a note in body
 // reference order. It is coverage metadata, never a report block.
 type WordStory struct {
-	Section int
-	Variant string
-	Text    string
+	Section  int
+	Variant  string
+	Override bool // first or even page uses wording different from the default
+	Text     string
+
+	// A note qualifies a specific position, even if its wording and
+	// reference order are unchanged. Ignore unrelated paragraph insertions.
+	Paragraph  string
+	Occurrence int // among paragraphs with identical wording
+	Offset     int // UTF-8 bytes before the reference
 }
 
 // Document is an extracted document ready for comparison.

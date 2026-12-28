@@ -44,6 +44,8 @@ func walkCurrent(nodes []rawChild, visit func(rawChild)) {
 		c := &nodes[i]
 		if isWordNamespace(c.XMLName.Space) {
 			switch c.XMLName.Local {
+			case "tabs": // paragraph tab stops, distinct from a literal tab in a run
+				continue
 			case elDel, "moveFrom", "pPrChange", "sectPrChange":
 				continue
 			case "tr":
@@ -64,21 +66,39 @@ func walkCurrent(nodes []rawChild, visit func(rawChild)) {
 // and note IDs have no meaning across packages.
 func readStories(doc *model.Document, zr *zip.Reader, rels []relationship, body []rawChild) error {
 	var sections []rawChild
-	notes := make(map[string][]string)
+	var hasNotes, hasPageRefs bool
 	walkCurrent(body, func(node rawChild) {
 		switch node.XMLName.Local {
 		case "sectPr":
 			sections = append(sections, node)
 		case "footnoteReference", "endnoteReference":
-			kind := strings.TrimSuffix(node.XMLName.Local, "Reference")
-			notes[kind] = append(notes[kind], storyAttr(node, "id"))
+			hasNotes = true
+		case "headerReference", "footerReference":
+			hasPageRefs = true
 		}
 	})
+
+	// The even-page switch applies to the whole document. Settings use
+	// an implicit package relationship, not necessarily word/settings.xml.
+	var evenPages bool
+	if hasPageRefs {
+		for _, rel := range rels {
+			if rel.Type == officeRels+"/settings" || rel.Type == strictRels+"/settings" {
+				settings, err := readStoryPart(doc, zr, rels, "settings", "")
+				if err != nil {
+					return err
+				}
+				evenPages = wordSwitch(settings, "evenAndOddHeaders")
+				break
+			}
+		}
+	}
 
 	doc.WordStories = make(map[string][]model.WordStory)
 	for _, kind := range []string{"header", "footer"} {
 		variants := []string{"default", "first", "even"}
 		var current [3]string
+		var active [3]bool
 		cache := make(map[string]string)
 		for index, section := range sections {
 			// Omitted variants inherit. Record transitions only, so an
@@ -106,14 +126,25 @@ func readStories(doc *model.Document, zr *zip.Reader, rels []relationship, body 
 				}
 				current[slot] = text
 			}
+			enabled := [3]bool{false, wordSwitch(section, "titlePg"), evenPages}
 			for i, text := range current {
-				if text != previous[i] {
-					doc.WordStories[kind] = append(doc.WordStories[kind], model.WordStory{Section: index, Variant: variants[i], Text: text})
+				// Enabling a variant with no reference can suppress the
+				// default wording. Identical wording needs no extra marker.
+				override := enabled[i] && text != current[0]
+				if text != previous[i] || override != active[i] {
+					doc.WordStories[kind] = append(doc.WordStories[kind], model.WordStory{
+						Section: index, Variant: variants[i], Override: override, Text: text,
+					})
+					active[i] = override
 				}
 			}
 		}
 	}
 
+	if !hasNotes {
+		return nil
+	}
+	notes := noteReferences(body)
 	for _, kind := range []string{"footnote", "endnote"} {
 		if len(notes[kind]) == 0 {
 			continue
@@ -133,19 +164,57 @@ func readStories(doc *model.Document, zr *zip.Reader, rels []relationship, body 
 			}
 			byID[id] = storyText(note)
 		}
-		for _, id := range notes[kind] {
-			text, ok := byID[id]
-			if !ok || id == "" {
+		for _, ref := range notes[kind] {
+			text, ok := byID[ref.id]
+			if !ok || ref.id == "" {
 				return fmt.Errorf("missing referenced Word %s", kind)
 			}
-			doc.WordStories[kind] = append(doc.WordStories[kind], model.WordStory{Text: text})
+			ref.story.Text = text
+			doc.WordStories[kind] = append(doc.WordStories[kind], ref.story)
 		}
 	}
 	return nil
 }
 
+func wordSwitch(root rawChild, name string) bool {
+	for _, child := range root.Children {
+		if isWordNamespace(child.XMLName.Space) && child.XMLName.Local == name {
+			return !isOff(child.Attrs)
+		}
+	}
+	return false
+}
+
+type noteReference struct {
+	id    string
+	story model.WordStory
+}
+
+// Reference order alone misses a note transferred to another clause.
+// Count occurrences only in documents containing notes, independently
+// of run boundaries, note IDs and differently worded paragraphs.
+func noteReferences(body []rawChild) map[string][]noteReference {
+	notes := make(map[string][]noteReference)
+	counts := make(map[string]int)
+	var anchor model.WordStory
+	walkCurrent(body, func(node rawChild) {
+		switch node.XMLName.Local {
+		case elP:
+			text := storyText(node)
+			counts[text]++
+			anchor = model.WordStory{Paragraph: text, Occurrence: counts[text]}
+		case "footnoteReference", "endnoteReference":
+			kind := strings.TrimSuffix(node.XMLName.Local, "Reference")
+			notes[kind] = append(notes[kind], noteReference{id: storyAttr(node, "id"), story: anchor})
+		default:
+			anchor.Offset += len(storyToken(node))
+		}
+	})
+	return notes
+}
+
 // Resolve only package-local relationships relative to word/document.xml.
-// Footnotes and endnotes each use a single implicit relationship.
+// Footnotes, endnotes and settings each use a single implicit relationship.
 func readStoryPart(doc *model.Document, zr *zip.Reader, rels []relationship, kind, id string) (rawChild, error) {
 	var root rawChild
 	var target string
@@ -219,22 +288,26 @@ func ambiguousStory(nodes []rawChild) bool {
 func storyText(root rawChild) string {
 	var b strings.Builder
 	walkCurrent(root.Children, func(c rawChild) {
-		switch c.XMLName.Local {
-		case elP:
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-		case elT:
-			b.WriteString(c.Content)
-		case "tab", "ptab":
-			b.WriteByte('\t')
-		case "br", "cr":
+		if c.XMLName.Local == elP && b.Len() > 0 {
 			b.WriteByte('\n')
-		case "noBreakHyphen":
-			b.WriteRune('\u2011')
-		case "softHyphen":
-			b.WriteRune('\u00ad')
 		}
+		b.WriteString(storyToken(c))
 	})
 	return b.String()
+}
+
+func storyToken(c rawChild) string {
+	switch c.XMLName.Local {
+	case elT:
+		return c.Content
+	case "tab", "ptab":
+		return "\t"
+	case "br", "cr":
+		return "\n"
+	case "noBreakHyphen":
+		return "\u2011"
+	case "softHyphen":
+		return "\u00ad"
+	}
+	return ""
 }

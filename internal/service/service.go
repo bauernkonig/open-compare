@@ -60,7 +60,7 @@ func compareWith(leftPath, rightPath, engineName string, read func(string) (*mod
 		}
 		for _, kind := range []string{"header", "footer", "footnote", "endnote"} {
 			if !slices.Equal(left.WordStories[kind], right.WordStories[kind]) {
-				return nil, nil, fmt.Errorf("unsupported Word comparison: %s text differs outside the document body", kind)
+				return nil, nil, fmt.Errorf("unsupported Word comparison: %s wording or placement differs", kind)
 			}
 		}
 	}

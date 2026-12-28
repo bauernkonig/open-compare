@@ -248,3 +248,89 @@ func TestWordNoteReferences(t *testing.T) {
 		t.Fatal("reordering the note definitions changed the comparison", err)
 	}
 }
+
+func TestWordNotePlacement(t *testing.T) {
+	for _, kind := range []string{"footnote", "endnote"} {
+		t.Run(kind, func(t *testing.T) {
+			ref := "<w:r><w:" + kind + `Reference w:id="1"/></w:r>`
+			makeDoc := func(content string) string {
+				notes := fmt.Sprintf(`<w:%[1]ss xmlns:w="%[2]s"><w:%[1]s w:id="1"><w:p>%[3]s</w:p></w:%[1]s></w:%[1]ss>`, kind, wordNS, waiver)
+				return storyDocument(t, content, storyRel(kind+"s", "notes", "notes.xml"), map[string]string{"word/notes.xml": notes})
+			}
+			p := func(runs string) string { return "<w:p>" + runs + "</w:p>" }
+			left := makeDoc(p(fee+ref) + p(waiver))
+			requireUnsupported(t, kind, left, makeDoc(p(fee)+p(waiver+ref)))
+			requireUnsupported(t, kind, left, makeDoc(p(ref+fee)+p(waiver)))
+			requireUnsupported(t, kind, makeDoc(p(fee+ref)+p(fee)), makeDoc(p(fee)+p(fee+ref)))
+
+			// A new paragraph and run boundaries before the same reference
+			// do not change the clause that the note qualifies.
+			split := `<w:r><w:t xml:space="preserve">Fee </w:t></w:r><w:r><w:t>due</w:t></w:r>`
+			right := makeDoc(body + p(split+ref) + p(waiver))
+			for _, engine := range Engines() {
+				if err := GenerateRedline(left, right, engine, filepath.Join(t.TempDir(), "out.docx")); err != nil {
+					t.Fatal(engine, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWordPageVariants(t *testing.T) {
+	for _, tc := range []struct{ kind, root, variant string }{
+		{"header", "hdr", "first"},
+		{"footer", "ftr", "even"},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			makeDoc := func(setting, variantText string) string {
+				part := func(text string) string {
+					return "<w:" + tc.root + ` xmlns:w="` + wordNS + `"><w:p>` + text + "</w:p></w:" + tc.root + ">"
+				}
+				refs := "<w:" + tc.kind + `Reference w:type="default" r:id="a"/>`
+				rels := storyRel(tc.kind, "a", "a.xml")
+				parts := map[string]string{"word/a.xml": part(fee)}
+				if variantText != "" {
+					refs += "<w:" + tc.kind + `Reference w:type="` + tc.variant + `" r:id="b"/>`
+					rels += storyRel(tc.kind, "b", "b.xml")
+					parts["word/b.xml"] = part(variantText)
+				}
+				if setting != "" {
+					if setting == "present" {
+						setting = ""
+					} else {
+						setting = ` w:val="` + setting + `"`
+					}
+					if tc.variant == "first" {
+						refs += "<w:titlePg" + setting + "/>"
+					} else {
+						rels += storyRel("settings", "config", "custom/options.xml")
+						parts["word/custom/options.xml"] = `<w:settings xmlns:w="` + wordNS + `"><w:evenAndOddHeaders` + setting + "/></w:settings>"
+					}
+				}
+				return storyDocument(t, body+"<w:sectPr>"+refs+"</w:sectPr>", rels, parts)
+			}
+			for _, text := range []string{waiver, ""} {
+				requireUnsupported(t, tc.kind, makeDoc("", text), makeDoc("present", text))
+			}
+			for _, pair := range [][2]string{
+				{makeDoc("", waiver), makeDoc("off", waiver)},
+				{makeDoc("", fee), makeDoc("true", fee)},
+			} {
+				if err := GenerateRedline(pair[0], pair[1], "structural", filepath.Join(t.TempDir(), "out.docx")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestStoryTabStops(t *testing.T) {
+	a := withStory(t, "header", fee, false)
+	b := withStory(t, "header", `<w:pPr><w:tabs><w:tab w:val="right" w:pos="9000"/></w:tabs></w:pPr>`+fee, false)
+	for _, engine := range Engines() {
+		if _, _, err := Compare(a, b, engine); err != nil {
+			t.Errorf("%s: tab stop changed header text: %v", engine, err)
+		}
+	}
+	requireUnsupported(t, "header", a, withStory(t, "header", "<w:r><w:tab/></w:r>"+fee, false))
+}

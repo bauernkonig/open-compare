@@ -2,29 +2,42 @@
 
 The lead updates this page when work is assigned, integrated or deferred.
 Record completed checks in [STATUS.md](STATUS.md) and enduring choices in
-[DECISIONS.md](DECISIONS.md). The candidate work below is unassigned.
+[DECISIONS.md](DECISIONS.md).
 
 ## Integration base
 
-[PR #4](https://github.com/bauernkonig/open-compare/pull/4) brings together the
-application, workflow and independent review fixes. See [STATUS.md](STATUS.md)
-for the tested commits and coverage. The lead verifies CI on the final PR head
-and integrates through the PR. Use the merge commit on `main` as the base for
-new work once it lands. Confirm the checkout contains the review fixes
-(`git merge-base --is-ancestor cd56af1 main`) before creating a worktree.
+[PR #4](https://github.com/bauernkonig/open-compare/pull/4) landed at
+`4b67ba5`. The A–C integration adds Word coverage checks, repeated-clause
+pairing and a permanent four-case desktop backend parity test. See
+[STATUS.md](STATUS.md) for the tested code. Start new work from the
+merged `main` containing `6c90c2e`. Keep feature worktrees separate.
 
-## Candidate work after integration
+## Next checks
 
-Pick a user-visible outcome with a reproducible acceptance case before
-opening a thread. These are options, without a delivery commitment.
-
-| Area | Candidate | First evidence of success |
+| Priority | Work | Acceptance |
 | --- | --- | --- |
-| Quality assurance | Make the desktop agreement parity check repeatable in the repository. | All four cases compare the shared report and exported package against the CLI with only revision timestamps normalized. |
-| Word compatibility | Check the agreement and nested controls on Word for Windows. | Record the Word build, repair behavior, native Accept All and Reject All results, and any differences from Mac controls. |
-| Moves | Test repeated clauses competing for the same destination and individual Word move decisions. | Check pair identities in both directions and both readings after resolving one move at a time. |
-| Engine | Measure dense replacement gaps beyond the current alignment budget. | A synthetic failure case, a paired benchmark and both reconstructed readings demonstrate whether a change is justified. |
-| Desktop | Exercise review navigation and export with the full agreement. | Complete the [manual desktop checks](GUI_TESTING.md) and record any discrepancies with the CLI. |
+| 1 | Individual native Word move decisions | Resolve the two amounts independently as described below. |
+| 1 | Desktop navigation and export | Complete the [manual desktop checks](GUI_TESTING.md) with the agreement, including native file selection, search, filtering and full export. |
+| 2 | Word for Windows | Record the build, repair behavior and saved Accept All and Reject All readings for the agreement, nested controls and moved amounts. |
+| 2 | Dense edits | Measure replacement gaps beyond the alignment budget with a paired benchmark and both reconstructed readings. |
+
+Desktop and native Word checks can run independently on separate copies.
+Run timing work alone on an idle host.
+
+### Individual move decisions
+
+Use the “amounts distinguish repeated prefixes” case in
+[moves_test.go](internal/diff/moves_test.go). A is “The buyer pays all
+outstanding fees today. $10.” and B ends in “$20.” instead. Compare
+`[A, B, X, Y, Z]` with `[X, Y, Z, B, A]`, one paragraph per entry.
+
+On fresh structural exports, accept only A on one copy and reject only A
+on another. Identify the move by amount. Check both ends of A resolve,
+B stays paired and pending, then save, close and reopen. Record any
+separate paragraph-mark decisions. Finish on copies and check for repair
+prompts, stray paragraphs, missing or duplicated amounts and remaining
+revisions. Accepting A and rejecting B must yield `[B, X, Y, Z, A]`.
+Rejecting A and accepting B must yield `[A, X, Y, Z, B]`.
 
 ## Deferred questions
 

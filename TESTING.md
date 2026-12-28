@@ -99,6 +99,22 @@ whitespace-only churn. For a macOS 27 SDK linker failure see the
 [SDK workaround](README.md#gui). Run the [manual desktop checks](GUI_TESTING.md)
 on the freshly built application.
 
+### Agreement backend parity
+
+After building the frontend, run the full matrix from the repository root.
+
+```sh
+CGO_ENABLED=1 go test -count=1 -v -tags wails -run '^TestAgreementBackendParity$' .
+```
+
+The macOS CI job includes this test in `go test -tags wails .`. It builds
+the CGO-free CLI once, compares JSON v1 with the Wails Go methods, checks
+both readings of all 308 preview blocks and six paired moves, then exports
+by preview ID. All 19 uncompressed DOCX parts must match byte for byte
+apart from generated revision timestamps. Missing inputs or filtered-out
+directions fail the test. This covers the backend only. Native dialogs,
+frontend interaction and Word saves require separate checks.
+
 ## Native Word verification
 
 Follow the [Word procedure](qa/edgar-purchase/README.md#check-the-saved-results-in-microsoft-word)

@@ -51,10 +51,10 @@ func ExtractDocx(path string) (*model.Document, error) {
 func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
 	var err error
 	var docXML []byte
-	var links map[string]string
+	var rels []relationship
 	for _, f := range zr.File {
 		if f.Name == "word/_rels/document.xml.rels" {
-			links, err = hyperlinkTargets(f)
+			rels, err = readRelationships(f)
 			if err != nil {
 				return nil, fmt.Errorf("read %s: %w", f.Name, err)
 			}
@@ -85,7 +85,14 @@ func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
 		return nil, fmt.Errorf("parse document.xml: %w", err)
 	}
 
-	doc := &model.Document{Path: path, Format: "docx", PendingRevisions: hasRevisions(docRoot.Body.Children)}
+	doc := &model.Document{Path: path, Format: "docx", PendingRevisions: hasRevisions(docRoot.Body.Children, false)}
+	doc.WordStoryError = readStories(doc, zr, rels, docRoot.Body.Children)
+	links := make(map[string]string)
+	for _, item := range rels {
+		if strings.HasSuffix(item.Type, "/hyperlink") && item.Mode == "External" {
+			links[item.ID] = item.Target
+		}
+	}
 	if len(links) > 0 {
 		doc.HyperlinkIDs = make(map[string]string)
 		for id, target := range links {
@@ -122,11 +129,15 @@ func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
 // would otherwise also undo unrelated revisions. A deleted paragraph
 // mark on either side also changes the number of visible paragraphs.
 // The renderer takes the current run properties for rPrChange.
-func hasRevisions(children []rawChild) bool {
+func hasRevisions(children []rawChild, includeRunProperties bool) bool {
 	for i := range children {
 		child := &children[i]
-		if child.XMLName.Space == wordNS {
+		if isWordNamespace(child.XMLName.Space) {
 			switch child.XMLName.Local {
+			case "rPrChange":
+				if includeRunProperties {
+					return true
+				}
 			case elIns, elDel, "moveFrom", "moveTo", "moveFromRangeStart", "moveFromRangeEnd",
 				"moveToRangeStart", "moveToRangeEnd", "cellIns", "cellDel", "cellMerge",
 				"pPrChange", "sectPrChange", "tblPrChange", "tblGridChange", "tblPrExChange",
@@ -135,7 +146,7 @@ func hasRevisions(children []rawChild) bool {
 				return true
 			}
 		}
-		if len(child.Children) > 0 && hasRevisions(child.Children) {
+		if len(child.Children) > 0 && hasRevisions(child.Children, includeRunProperties) {
 			return true
 		}
 	}
@@ -151,31 +162,26 @@ type rawChild struct {
 	Inner    interface{} `xml:",any"`
 }
 
-// Resolve external links locally. No relationship is ever followed.
-func hyperlinkTargets(f *zip.File) (map[string]string, error) {
+type relationship struct {
+	ID     string `xml:"Id,attr"`
+	Type   string `xml:"Type,attr"`
+	Target string `xml:"Target,attr"`
+	Mode   string `xml:"TargetMode,attr"`
+}
+
+func readRelationships(f *zip.File) ([]relationship, error) {
 	r, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
 	var rels struct {
-		Items []struct {
-			ID     string `xml:"Id,attr"`
-			Type   string `xml:"Type,attr"`
-			Target string `xml:"Target,attr"`
-			Mode   string `xml:"TargetMode,attr"`
-		} `xml:"Relationship"`
+		Items []relationship `xml:"Relationship"`
 	}
 	if err := xml.NewDecoder(r).Decode(&rels); err != nil {
 		return nil, err
 	}
-	links := make(map[string]string)
-	for _, item := range rels.Items {
-		if strings.HasSuffix(item.Type, "/hyperlink") && item.Mode == "External" {
-			links[item.ID] = item.Target
-		}
-	}
-	return links, nil
+	return rels.Items, nil
 }
 
 func hyperlink(attrs []xml.Attr, links map[string]string) model.Hyperlink {

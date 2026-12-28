@@ -55,7 +55,20 @@ go run ./cmd/genfixtures
 | `0` | Equivalent under the effective engine |
 | `1` | Successful comparison with differences |
 | `2` | Invalid arguments, engine or report format |
-| `3` | Input, extraction, report or redline output failure |
+| `3` | Input, extraction, unsupported comparison, report or redline output failure |
+
+When comparing two DOCX files, both engines check referenced headers,
+footers, footnotes and endnotes before reporting body changes. If their
+stored wording differs or Open Compare cannot verify a reference, the
+CLI exits with `3` without a report or redline. The desktop clears the
+previous review and shows the error. Review the affected content in Word.
+
+This check also covers first-page and even-page settings that change the
+wording shown, and the position of a note within its paragraph. Editing
+that paragraph or inserting an identical copy before it can stop comparison
+even if the note itself is unchanged. The check uses stored field results
+and does not compare page layout, formatting alone in these parts or
+recalculated field values. Mixed-format comparisons still use body text.
 
 Scripts that previously handled failures as `1` should check for `3`.
 An output error takes precedence even if the CLI has printed a report.
@@ -336,7 +349,10 @@ verbatim, so the output inherits the original document's look.
 Known v1 limitations:
 
 - Resolve existing tracked changes on copies of both inputs before
-  exporting a new redline. Comparison remains available. Pending text,
+  exporting a new redline. Pending revisions in referenced headers,
+  footers and note parts can block export even when both readings look
+  alike. Ambiguous paragraph and cell revisions in these parts can
+  prevent comparison as well. Pending text,
   move, paragraph and table revisions in either document body can make
   the two readings unsafe, even in unchanged content. For character
   formatting, the new redline uses the current properties and omits

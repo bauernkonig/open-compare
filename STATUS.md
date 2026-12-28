@@ -1,9 +1,69 @@
 # Open Compare status
 
-## 27 December 2026 · Integration review
+## 27 December 2026 · Word coverage, repeated moves and desktop parity
 
-[PR #4](https://github.com/bauernkonig/open-compare/pull/4) targets `main`
-from `gui/wails-shell`. Its application snapshot `2623efb` and workflow
+Base `4b67ba5` is the [PR #4 merge](https://github.com/bauernkonig/open-compare/pull/4).
+The reviewed application on `core/word-review-integration` is `6c90c2e`.
+The final documentation commit records the results below. Use the PR for
+the final head, CI and merge identifiers.
+
+| Line | Local source | Integrated commit | Result |
+| --- | --- | --- | --- |
+| C | `2c7198d` | `cfa6a1a` | The tagged macOS suite compares the Wails backend with the CLI in all four agreement cases. |
+| A | `6a87a85` | `92a7df0` | DOCX pairs stop before an incomplete report when referenced header, footer or note wording differs. |
+| B | `6ec21af` | `3d9fe10` | Repeated transfers compete for destinations in both directions. The seven-word threshold is unchanged. |
+
+Independent review reproduced tied prefixes paired with the wrong amounts,
+an unchanged note transferred to a different clause, first/even page
+switches changing visible wording and a false difference from a tab stop.
+`78aa808` and `6c90c2e` fix those cases. A separate review checked the fixes.
+[Decision 08](DECISIONS.md) explains why editing the paragraph around an
+unchanged note can also stop comparison.
+
+### Integration checks
+
+- `make check`, 131 top-level Go race tests without skips, 32 frontend
+  tests, TypeScript, Vite, Wails vet and four tagged race tests passed.
+  All five CGO-free CLI targets compiled. The macOS arm64 app packaged
+  and passed signature verification with the same SDK workaround and
+  macOS 13 object versus 11 link-target warning recorded below.
+- Before and after integration, both engines passed all 500 edits forward
+  and backward. Each case retained 308 ordered blocks and six paired moves.
+  Structural had 192 modifications and text had 170. The desktop backend
+  and CLI agreed on shared report data and all 19 package parts per case.
+  Those parts also matched the PR #4 exports after normalizing generated
+  revision timestamps. The sparse regression passed through 10,000 paragraphs.
+- A separate XML check joined paragraphs across suppressed marks and
+  reconstructed both readings in all eight exports of the two-amount
+  and four-clause tied cases. The two-amount handoff reports Word for Mac
+  16.100.1 Accept All and Reject All in both engines and directions.
+- Rechecking the retained PR #4 forward structural agreement saves with
+  `verify_word.py` again matched 294 revised and 281 original blocks with
+  zero revisions. These are earlier native saves. Individual decisions,
+  Windows and the interactive desktop workflow remain [open](ROADMAP.md).
+
+### Paired measurements
+
+Five serial runs per version on the same Mac using [TESTING.md](TESTING.md).
+Values are median milliseconds per operation. Treat small differences as
+run-to-run variation. Agreement comparison allocated 14.61 MB per operation,
+up from 14.32 MB, with 123,927 allocations versus 121,479.
+
+| Operation | Base | Integrated |
+| --- | ---: | ---: |
+| Agreement extraction and comparison | 13.930 | 13.662 |
+| Alignment alone | 8.379 | 8.124 |
+| Preview alone | 15.543 | 15.380 |
+| Desktop backend | 29.801 | 30.119 |
+| Through DOCX export | 44.316 | 43.077 |
+| Rewritten clauses | 2.282 | 2.111 |
+| Sparse ends, 4,999 / 5,000 | 1.674 / 1.780 | 1.663 / 1.659 |
+| Scattered / dense rewrite | 0.883 / 15.987 | 0.813 / 15.682 |
+
+## 27 December 2026 · PR #4 integration review
+
+[PR #4](https://github.com/bauernkonig/open-compare/pull/4) merged into `main`
+from `gui/wails-shell` at `4b67ba5`. Its application snapshot `2623efb` and workflow
 commit `921718d` have the same Git trees as local `2b499a7` and `714570f`,
 respectively. Both histories start from `5c4f925`. The reviewed code is
 `cd56af1`. The remaining commit updates documentation. See the PR for

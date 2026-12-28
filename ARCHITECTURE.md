@@ -42,6 +42,13 @@ matching lowercases and collapses whitespace. Mixed formats select text
 matching automatically. PDF extraction needs selectable text. Legacy DOC
 and ODT extractors are stubs.
 
+**Word coverage.** [Story extraction](internal/extract/stories.go) follows
+local package references and records current wording, section variants
+and note anchors in private document metadata. For DOCX pairs the service
+checks that metadata before alignment. An unresolved reference or a
+difference stops the comparison. Reports, JSON v1 indexes and desktop
+navigation still describe body blocks only. See [decision 08](DECISIONS.md).
+
 **Ordering.** A `model.ChangeSet` retains both input documents. Reading the
 nonnegative left indexes of its operations must reconstruct the original
 block sequence. Doing the same on the right must reconstruct the revision.

@@ -5,6 +5,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/bauernkonig/open-compare/internal/diff"
@@ -48,6 +49,20 @@ func compareWith(leftPath, rightPath, engineName string, read func(string) (*mod
 	right, err := read(rightPath)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Reports only describe body blocks. Refuse an incomplete comparison
+	// before either interface can publish a report or plan a redline.
+	if left.Format == "docx" && right.Format == "docx" {
+		for _, doc := range []*model.Document{left, right} {
+			if doc.WordStoryError != nil {
+				return nil, nil, fmt.Errorf("unsupported Word comparison: %w", doc.WordStoryError)
+			}
+		}
+		for _, kind := range []string{"header", "footer", "footnote", "endnote"} {
+			if !slices.Equal(left.WordStories[kind], right.WordStories[kind]) {
+				return nil, nil, fmt.Errorf("unsupported Word comparison: %s wording or placement differs", kind)
+			}
+		}
 	}
 	cs := diff.Compare(left, right, strategy)
 	return cs, strategies[cs.Engine], nil

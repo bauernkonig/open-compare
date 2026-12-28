@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/bauernkonig/open-compare/internal/extract"
 )
@@ -158,4 +159,53 @@ func TestDesktopTableAndNestedControls(t *testing.T) {
 			t.Fatal("lost control or nested table")
 		}
 	})
+}
+
+func TestDesktopFooterChangeInvalidatesReview(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		const w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+		const r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+		files := fstest.MapFS{
+			"word/document.xml": {Data: []byte(`<w:document xmlns:w="` + w + `" xmlns:r="` + r + `"><w:body><w:p><w:r><w:t>Terms</w:t></w:r></w:p>
+				<w:sectPr><w:footerReference w:type="default" r:id="bottom"/></w:sectPr></w:body></w:document>`)},
+			"word/_rels/document.xml.rels": {Data: []byte(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+				<Relationship Id="bottom" Type="` + r + `/footer" Target="terms.xml"/></Relationships>`)},
+			"word/terms.xml": {Data: []byte(`<w:ftr xmlns:w="` + w + `"><w:p><w:r><w:t>` + text + `</w:t></w:r></w:p></w:ftr>`)},
+		}
+		var data bytes.Buffer
+		z := zip.NewWriter(&data)
+		if err := z.AddFS(files); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a, b := write("left.docx", "Draft"), write("right.docx", "Final")
+	app := NewApp()
+	out := filepath.Join(dir, "out.docx")
+	for _, engine := range []string{"structural", "text"} {
+		for _, pair := range [][2]string{{a, b}, {b, a}} {
+			previous, err := app.Compare(a, a, engine)
+			if err != nil || previous.PreviewID == "" || previous.RedlineError != "" {
+				t.Fatal("expected an exportable preview", err)
+			}
+			rep, err := app.Compare(pair[0], pair[1], engine)
+			if err == nil || !strings.Contains(err.Error(), "footer") || rep.PreviewID != "" || rep.Changes != nil || rep.Redline != nil {
+				t.Fatalf("unexpected preview %+v, error %v", rep, err)
+			}
+			if result, err := app.GenerateRedline(previous.PreviewID, out); err != nil || result.StaleReason == "" {
+				t.Fatalf("retained stale review: %+v, %v", result, err)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatal("unexpected output", err)
+			}
+		}
+	}
 }

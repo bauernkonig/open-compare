@@ -1,9 +1,11 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +124,62 @@ func TestInputChangesDuringReport(t *testing.T) {
 				t.Fatal("previous export overwritten", err)
 			}
 		})
+	}
+}
+
+func TestHeaderOnlyChange(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join("..", "..", "qa", "edgar-purchase", "original.docx")
+	revised := filepath.Join(dir, "addendum.docx")
+	out := filepath.Join(dir, "out.docx")
+	src, err := zip.OpenReader(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	const header = "word/header1.xml"
+	data, err := fs.ReadFile(&src.Reader, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, part := range src.File {
+		if part.Name != header {
+			if err := z.Copy(part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	w, err := z.Create(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Replace(data, []byte("QA COPY ONLY"), []byte("QA COPY ONLY - ADDENDUM"), 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(revised, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, engine := range []string{"structural", "text"} {
+		for _, pair := range [][2]string{{original, revised}, {revised, original}} {
+			for _, flags := range [][]string{{"--format=json"}, {"--format=html", "--out", out}, {"--quiet", "--out", out}} {
+				args := append([]string{"--engine", engine}, flags...)
+				var stdout, stderr bytes.Buffer
+				code := run(append(args, pair[0], pair[1]), &stdout, &stderr)
+				if code != 3 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "header") {
+					t.Fatalf("%v: exit %d, stdout %d bytes, stderr %q", args, code, stdout.Len(), stderr.String())
+				}
+				if data, err := os.ReadFile(out); err != nil || string(data) != "previous" {
+					t.Fatal("overwrote output", err)
+				}
+			}
+		}
 	}
 }

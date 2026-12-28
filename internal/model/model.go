@@ -206,14 +206,24 @@ type Block struct {
 	ElemIndex int
 }
 
+// WordStory represents a header/footer transition or a note in body
+// reference order. It is coverage metadata, never a report block.
+type WordStory struct {
+	Section int
+	Variant string
+	Text    string
+}
+
 // Document is an extracted document ready for comparison.
 type Document struct {
 	Path             string
 	Format           string // "docx", "odt", "pdf"
 	Blocks           []Block
-	PendingRevisions bool              // unresolved content revisions in the Word body
-	DeletedTables    bool              // wholly deleted tables have no visible block
-	HyperlinkIDs     map[string]string // external target -> relationship ID in this document
+	PendingRevisions bool                   // unresolved Word revisions unsafe for export
+	WordStories      map[string][]WordStory `json:"-"`
+	WordStoryError   error                  `json:"-"` // unresolved references block Word-to-Word comparison
+	DeletedTables    bool                   // wholly deleted tables have no visible block
+	HyperlinkIDs     map[string]string      // external target -> relationship ID in this document
 }
 
 // OpKind describes what happened to a pair of blocks.

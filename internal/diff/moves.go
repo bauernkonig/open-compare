@@ -247,6 +247,7 @@ func detectMoves(ops []model.Op, left, right *model.Document, strategy Strategy)
 	const size = moveWordThreshold + 1
 	fold := strategy.Name() == "text"
 	index := make(map[string]*windows)
+	paragraphs := make(map[string]*windows)
 	gap := 0
 	add := func(i int, block model.Block, other string, original bool) {
 		if !moveParagraph(block) {
@@ -258,23 +259,31 @@ func detectMoves(ops []model.Op, left, right *model.Document, strategy Strategy)
 		}
 		p := &passage{op: i, gap: gap, text: block.Text, other: other, words: words,
 			keys: make([]*windows, len(words)-size+1), used: make([]bool, len(words))}
-		for j := range p.keys {
+		record := func(groups map[string]*windows, j, n int) *windows {
 			pos := position{p, j}
-			key := pos.key(size)
+			key := pos.key(n)
 			if fold {
 				key = normalizeText(key)
 			}
-			w := index[key]
+			w := groups[key]
 			if w == nil {
 				w = &windows{}
-				index[key] = w
+				groups[key] = w
 			}
-			p.keys[j] = w
 			if original {
 				w.from = append(w.from, pos)
 			} else {
 				w.to = append(w.to, pos)
 			}
+			return w
+		}
+		for j := range p.keys {
+			p.keys[j] = record(index, j, size)
+		}
+		// A paragraph can be unique even when every window repeats.
+		// Index it once instead of extending every tied window backward.
+		if len(words) > size && (ops[i].Kind == model.OpDelete || ops[i].Kind == model.OpInsert) {
+			record(paragraphs, 0, len(words))
 		}
 	}
 	for i, op := range ops {
@@ -297,6 +306,13 @@ func detectMoves(ops []model.Op, left, right *model.Document, strategy Strategy)
 	}
 
 	var candidates []moveCandidate
+	for _, w := range paragraphs {
+		for x, y := range w.pairs {
+			if x.gap != y.gap {
+				candidates = append(candidates, moveCandidate{x, y, len(x.words), w.occurrences()})
+			}
+		}
+	}
 	for _, w := range index {
 	nextPair:
 		for x, y := range w.pairs {

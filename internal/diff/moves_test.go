@@ -102,6 +102,8 @@ func TestRepeatedClauseTransfers(t *testing.T) {
 	const clause = "The buyer pays all outstanding fees today."
 	const intro = "Introduction. "
 	const ten, twenty = clause + " $10.", clause + " $20."
+	const other = "Another buyer pays all outstanding fees today."
+	const otherTen, otherTwenty = other + " $10.", other + " $20."
 	const prefix, quoted = "À titre indicatif — ", "«Café déjà vu über 水 π résumé.»"
 	const six = "Café déjà vu — über 水 π!"
 	for _, tc := range []struct {
@@ -130,6 +132,19 @@ func TestRepeatedClauseTransfers(t *testing.T) {
 			map[moveSpan]moveSpan{
 				{0, 0, len(ten)}:    {4, 0, len(ten)},
 				{1, 0, len(twenty)}: {3, 0, len(twenty)},
+			},
+		},
+		{
+			// Each seven-word prefix and suffix occurs twice per side.
+			// Only the complete paragraphs identify all four transfers.
+			"equally frequent prefixes and amounts",
+			doc(ten, twenty, otherTen, otherTwenty, "1", "2", "3", "4", "5"),
+			doc("1", "2", "3", "4", "5", twenty, ten, otherTwenty, otherTen),
+			map[moveSpan]moveSpan{
+				{0, 0, len(ten)}:         {6, 0, len(ten)},
+				{1, 0, len(twenty)}:      {5, 0, len(twenty)},
+				{2, 0, len(otherTen)}:    {8, 0, len(otherTen)},
+				{3, 0, len(otherTwenty)}: {7, 0, len(otherTwenty)},
 			},
 		},
 		{

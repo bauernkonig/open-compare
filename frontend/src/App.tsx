@@ -1,115 +1,46 @@
 import { useEffect, useState } from "react";
 import {
   compare,
+  discardPreview,
   errorMessage,
   generateRedline,
   loadEngines,
   pickDocument,
   pickRedlineOutput,
 } from "./api";
-import {
-  formatPercent,
-  isSupportedDocument,
-  unsupportedMessage,
-  visibleChanges,
-  type Change,
-  type Report,
-} from "./report";
+import { formatPercent, isSupportedDocument, unsupportedMessage, type Report } from "./report";
+import ChangeReview from "./ChangeReview";
 import "./App.css";
 
-// Document text is rendered only as JSX text nodes below ({text}), so
-// React escapes it. Never use dangerouslySetInnerHTML for document
-// content. The Go error from a failed binding is shown verbatim.
-
-function DocText({ text }: { text: string }) {
-  return <>{text}</>;
-}
-
-function ChangeCard({ change }: { change: Change }) {
-  if (change.kind === "modify") {
-    return (
-      <article className="change modify">
-        <header>
-          <span className="badge modified">Modified</span>
-          <span>
-            {change.leftKind} #{change.leftIndex} → #{change.rightIndex} · similarity {formatPercent(change.similarity)}
-          </span>
-        </header>
-        <p className="side old">
-          <span className="side-label">− Left:</span> <DocText text={change.leftText} />
-        </p>
-        <p className="side new">
-          <span className="side-label">+ Right:</span> <DocText text={change.rightText} />
-        </p>
-      </article>
-    );
+function Summary({ report }: { report: Report }) {
+  const { left, right, stats, engine } = report;
+  // The ordered block script has two endpoints per paragraph move.
+  // Count the linked passage once, alongside any independent edits.
+  const edits = { modify: stats.modified, insert: stats.inserted, delete: stats.deleted };
+  for (const change of report.changes) {
+    if (change.moveOnly && change.kind !== "keep") edits[change.kind]--;
   }
-  if (change.kind === "insert") {
-    return (
-      <article className="change insert">
-        <header>
-          <span className="badge inserted">Inserted</span>
-          <span>
-            {change.rightKind} #{change.rightIndex}
-          </span>
-        </header>
-        <p className="side new">
-          <span className="side-label">+ Right:</span> <DocText text={change.rightText} />
-        </p>
-      </article>
-    );
-  }
-  if (change.kind === "delete") {
-    return (
-      <article className="change delete">
-        <header>
-          <span className="badge deleted">Deleted</span>
-          <span>
-            {change.leftKind} #{change.leftIndex}
-          </span>
-        </header>
-        <p className="side old">
-          <span className="side-label">− Left:</span> <DocText text={change.leftText} />
-        </p>
-      </article>
-    );
-  }
+  const count = edits.modify + edits.insert + edits.delete + (stats.moves ?? 0);
   return (
-    <article className="change keep">
-      <header>
-        <span className="badge kept">Kept</span>
-        <span>
-          {change.leftKind} #{change.leftIndex}
-        </span>
-      </header>
-      <p className="side">
-        <DocText text={change.leftText} />
-      </p>
-    </article>
-  );
-}
-
-function StatsGrid({ report }: { report: Report }) {
-  const s = report.stats;
-  const cells: Array<[string, string]> = [
-    ["Kept", String(s.kept)],
-    ["Modified", String(s.modified)],
-    ["Inserted", String(s.inserted)],
-    ["Deleted", String(s.deleted)],
-    ["Similarity", formatPercent(s.similarity, 1)],
-    ["Left blocks", String(s.leftBlocks)],
-    ["Right blocks", String(s.rightBlocks)],
-    ["Engine", report.engine],
-  ];
-  return (
-    <dl className="stats">
-      {cells.map(([label, value]) => (
-        <div key={label} className="stat">
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <section className="summary" aria-label="Summary">
+      <div className="files">
+        <span title={left.path}>{left.path.split(/[\\/]/).pop()}</span>
+        <small>{left.blocks} blocks</small>
+        <span aria-hidden="true">→</span>
+        <span title={right.path}>{right.path.split(/[\\/]/).pop()}</span>
+        <small>{right.blocks} blocks</small>
+        <small className="engine-name">{engine} engine</small>
+      </div>
+      <div className="counts">
+        <h2>{count} {count === 1 ? "change" : "changes"}</h2>
+        <span className="modify">Modified <strong>{edits.modify}</strong></span>
+        <span className="insert">Inserted <strong>{edits.insert}</strong></span>
+        <span className="delete">Deleted <strong>{edits.delete}</strong></span>
+        <span className="move">Moves <strong>{stats.moves ?? 0}</strong></span>
+        <span className="keep">Kept <strong>{stats.kept}</strong></span>
+        <small>{formatPercent(stats.similarity, 1)} unchanged blocks</small>
+      </div>
+    </section>
   );
 }
 
@@ -119,7 +50,8 @@ export default function App() {
   const [engines, setEngines] = useState<string[]>(["structural", "text"]);
   const [engine, setEngine] = useState("structural");
   const [report, setReport] = useState<Report | null>(null);
-  const [showKeeps, setShowKeeps] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [redlining, setRedlining] = useState(false);
   const [error, setError] = useState("");
@@ -131,7 +63,19 @@ export default function App() {
       .catch((err: unknown) => setError(errorMessage(err)));
   }, []);
 
+  const busy = loading || redlining || picking;
+
+  function dismissReport() {
+    if (report) {
+      discardPreview(report.previewId).catch((err: unknown) => setError(errorMessage(err)));
+    }
+    setReport(null);
+    setRedlineMessage("");
+  }
+
   async function pick(side: "left" | "right") {
+    if (busy) return;
+    setPicking(true);
     try {
       const path = await pickDocument();
       if (!path) return; // dialog cancelled
@@ -140,17 +84,18 @@ export default function App() {
         return;
       }
       setError("");
-      setReport(null);
-      setRedlineMessage("");
+      dismissReport();
       if (side === "left") setLeft(path);
       else setRight(path);
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setPicking(false);
     }
   }
 
   async function runCompare() {
-    if (!left || !right || loading) return;
+    if (!left || !right || busy) return;
     if (!isSupportedDocument(left)) {
       setError(unsupportedMessage(left));
       return;
@@ -159,11 +104,13 @@ export default function App() {
       setError(unsupportedMessage(right));
       return;
     }
+    setReport(null);
     setLoading(true);
     setError("");
     setRedlineMessage("");
     try {
       setReport(await compare(left, right, engine));
+      setEditing(false);
     } catch (err) {
       setReport(null);
       setError(errorMessage(err));
@@ -173,13 +120,19 @@ export default function App() {
   }
 
   async function runRedline() {
-    if (!report || redlining) return;
+    if (!report || busy || report.redlineError) return;
+    setRedlineMessage("");
     setRedlining(true);
     setError("");
     try {
       const outPath = await pickRedlineOutput();
       if (!outPath) return; // dialog cancelled
-      await generateRedline(left, right, engine, outPath);
+      const result = await generateRedline(report, outPath);
+      if (result.staleReason) {
+        setReport(null);
+        setError(result.staleReason);
+        return;
+      }
       setRedlineMessage(`Tracked-changes document written to ${outPath}`);
     } catch (err) {
       setError(errorMessage(err));
@@ -188,56 +141,72 @@ export default function App() {
     }
   }
 
-  const leftIsDocx = left.toLowerCase().endsWith(".docx");
-
   return (
-    <main className="app">
-      <h1>Open Compare</h1>
-      <p className="sub">Compare .docx and .pdf documents locally. Nothing leaves this machine.</p>
+    <main className={report ? "app reviewing" : "app"}>
+      <header className="app-header">
+        <h1>Open Compare</h1>
+        {report && (
+          <div className="actions">
+            <button type="button" aria-expanded={editing} disabled={busy} onClick={() => setEditing(!editing)}>
+              {editing ? "Hide settings" : "Files & engine"}
+            </button>
+            <button type="button" className="primary" disabled={busy || !!report.redlineError}
+              title="Generate a tracked-changes .docx with all changes, including hidden results" onClick={() => void runRedline()}>
+              {redlining ? "Generating…" : "Export full redline…"}
+            </button>
+          </div>
+        )}
+      </header>
 
-      <section className="pickers">
-        <div>
-          <label htmlFor="left-path">Left document</label>
-          <button type="button" onClick={() => void pick("left")}>
-            Choose left…
-          </button>
-          <p className="path">{left || "—"}</p>
-        </div>
-        <div>
-          <label htmlFor="right-path">Right document</label>
-          <button type="button" onClick={() => void pick("right")}>
-            Choose right…
-          </button>
-          <p className="path">{right || "—"}</p>
-        </div>
-        <div>
-          <label htmlFor="engine">Engine</label>
-          <select
-            id="engine"
-            value={engine}
-            onChange={(e) => {
-              setEngine(e.target.value);
-              setReport(null);
-            }}
+      {(!report || editing) && (
+        <div className="setup">
+          <p className="sub">Compare .docx and .pdf documents locally. Nothing leaves this machine.</p>
+          <section className="pickers">
+            <div>
+              <label htmlFor="left-path">Left document</label>
+              <button id="left-path" type="button" disabled={busy} onClick={() => void pick("left")}>
+                Choose left…
+              </button>
+              <p className="path">{left || "—"}</p>
+            </div>
+            <div>
+              <label htmlFor="right-path">Right document</label>
+              <button id="right-path" type="button" disabled={busy} onClick={() => void pick("right")}>
+                Choose right…
+              </button>
+              <p className="path">{right || "—"}</p>
+            </div>
+            <div>
+              <label htmlFor="engine">Engine</label>
+              <select
+                id="engine"
+                disabled={busy}
+                value={engine}
+                onChange={(e) => {
+                  setEngine(e.target.value);
+                  dismissReport();
+                }}
+              >
+                {engines.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <p className="path">Structural includes formatting. Text compares wording only.</p>
+            </div>
+          </section>
+
+          <button
+            type="button"
+            className="primary"
+            disabled={!left || !right || busy}
+            onClick={() => void runCompare()}
           >
-            {engines.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-          <p className="path">structural (default) is formatting-aware; text ignores formatting</p>
+            {loading ? "Comparing…" : "Compare"}
+          </button>
         </div>
-      </section>
-
-      <button
-        type="button"
-        className="primary"
-        disabled={!left || !right || loading}
-        onClick={() => void runCompare()}
-      >
-        {loading ? "Comparing…" : "Compare"}
-      </button>
+      )}
       {loading && <p role="status">Comparing documents…</p>}
 
       {error && (
@@ -246,60 +215,17 @@ export default function App() {
         </div>
       )}
 
-      {!report && !loading && (
+      {!report && !loading && !error && (
         <p className="empty">Pick a left and a right document, then Compare.</p>
       )}
 
       {report && (
-        <section>
-          <h2>Summary</h2>
-          <p className="paths">
-            Left: {report.left.path} ({report.left.format}, {report.left.blocks} blocks) · Right:{" "}
-            {report.right.path} ({report.right.format}, {report.right.blocks} blocks)
-          </p>
-          {report.differ ? (
-            <p className="verdict differ">Documents differ.</p>
-          ) : (
-            <p className="verdict same">No changes found. The documents are equivalent under this engine.</p>
-          )}
-          <StatsGrid report={report} />
-
-          <div className="redline-row">
-            <button
-              type="button"
-              disabled={!leftIsDocx || redlining}
-              onClick={() => void runRedline()}
-            >
-              {redlining ? "Generating…" : "Generate tracked-changes .docx…"}
-            </button>
-            {!leftIsDocx && (
-              <p className="hint">
-                Redline generation is disabled: the left document must be .docx (render.TrackedChanges
-                requires it). Choose a .docx left document to enable it.
-              </p>
-            )}
-          </div>
-          {redlineMessage && <p className="hint">{redlineMessage}</p>}
-
-          <div className="changes-head">
-            <h2>Changes</h2>
-            <label>
-              <input
-                type="checkbox"
-                checked={showKeeps}
-                onChange={(e) => setShowKeeps(e.target.checked)}
-              />{" "}
-              Show kept blocks
-            </label>
-          </div>
-          {visibleChanges(report, showKeeps).length === 0 ? (
-            <p className="empty">No changes to show.</p>
-          ) : (
-            visibleChanges(report, showKeeps).map((change, i) => (
-              <ChangeCard key={`${change.kind}-${change.leftIndex}-${change.rightIndex}-${i}`} change={change} />
-            ))
-          )}
-        </section>
+        <>
+          <Summary report={report} />
+          {report.redlineError && <p className="hint">Export unavailable. {report.redlineError}</p>}
+          {redlineMessage && <p className="hint" role="status">{redlineMessage}</p>}
+          <ChangeReview key={report.previewId} report={report} />
+        </>
       )}
     </main>
   );

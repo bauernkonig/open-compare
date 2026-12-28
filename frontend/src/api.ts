@@ -3,6 +3,7 @@
 // calls and validates the report payload before the UI renders it.
 import {
   Compare,
+  DiscardPreview,
   Engines,
   GenerateRedline,
   PickDocument,
@@ -34,11 +35,11 @@ export async function compare(left: string, right: string, engine: string): Prom
   return validateReport(await Compare(left, right, engine));
 }
 
-export async function generateRedline(
-  left: string,
-  right: string,
-  engine: string,
-  outPath: string,
-): Promise<void> {
-  await GenerateRedline(left, right, engine, outPath);
+export async function discardPreview(previewId: string): Promise<void> {
+  await DiscardPreview(previewId);
+}
+
+export async function generateRedline(report: Report, outPath: string) {
+  if (report.redlineError) throw new Error(report.redlineError);
+  return GenerateRedline(report.previewId, outPath);
 }

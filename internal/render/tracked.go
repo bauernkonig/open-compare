@@ -16,17 +16,18 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"os"
-	"regexp"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/bauernkonig/open-compare/internal/model"
 )
 
 const (
 	wordNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	relNS  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 	xmlNS  = "http://www.w3.org/XML/1998/namespace"
 )
 
@@ -35,22 +36,93 @@ const (
 	dateFmt = "2006-01-02T15:04:05Z"
 )
 
-// TrackedChanges writes a tracked-changes copy of the left document
-// containing all changes from cs. The left document must be .docx.
-func TrackedChanges(left *model.Document, cs *model.ChangeSet, outPath string) error {
+// CheckRedline checks representability before opening a save dialog or
+// writing any output. Both the desktop preview and export use this check.
+func CheckRedline(cs *model.ChangeSet) error {
+	left := cs.Left
 	if left.Format != "docx" {
 		return fmt.Errorf("tracked-changes output requires a .docx left document, got %q", left.Format)
 	}
-	for _, op := range cs.Ops {
+	if left.DeletedTables || cs.Right.DeletedTables {
+		return fmt.Errorf("resolve existing deleted Word tables before exporting another redline")
+	}
+	for _, op := range paragraphOps(cs) {
 		if op.Kind == model.OpKeep {
 			continue
 		}
-		if op.Left >= 0 && left.Blocks[op.Left].Kind != model.BlockParagraph {
-			return fmt.Errorf("redline output for table/other block changes is not supported yet (block %d)", op.Left)
+		var a, b model.Block
+		if op.Left >= 0 {
+			a = left.Blocks[op.Left]
 		}
-		if op.Right >= 0 && cs.Right.Blocks[op.Right].Kind != model.BlockParagraph {
-			return fmt.Errorf("redline output for table/other block changes is not supported yet (block %d)", op.Right)
+		if op.Right >= 0 {
+			b = cs.Right.Blocks[op.Right]
 		}
+		if err := checkContainer(a, b); err != nil {
+			return err
+		}
+		if a.Kind == model.BlockTable || b.Kind == model.BlockTable {
+			if err := checkTable(cs, op.Kind, op.Rows, a.Table, b.Table); err != nil {
+				index := op.Left
+				if index < 0 {
+					index = op.Right
+				}
+				return fmt.Errorf("table #%d: %w", index, err)
+			}
+			continue
+		}
+		if a.Kind != model.BlockParagraph || b.Kind != model.BlockParagraph {
+			return fmt.Errorf("unsupported block for tracked changes")
+		}
+		if err := checkParagraph(left, a, b); err != nil {
+			if op.Left < 0 {
+				return fmt.Errorf("insert right paragraph #%d: %w", op.Right, err)
+			}
+			return fmt.Errorf("%s left paragraph #%d: %w", op.Kind, op.Left, err)
+		}
+	}
+	return nil
+}
+
+func checkContainer(a, b model.Block) error {
+	if a.Container != b.Container {
+		return fmt.Errorf("cannot redline added, removed or changed block content controls")
+	}
+	if a.Protected || b.Protected {
+		return fmt.Errorf("cannot edit a protected block content control")
+	}
+	return nil
+}
+
+func checkParagraph(left *model.Document, a, b model.Block) error {
+	if err := checkContainer(a, b); err != nil {
+		return err
+	}
+	if err := checkInline(a, b); err != nil {
+		return err
+	}
+	for _, block := range []model.Block{a, b} {
+		if block.Unsupported != "" {
+			return fmt.Errorf("cannot safely preserve Word %s in an edited paragraph", block.Unsupported)
+		}
+		for _, run := range block.Runs {
+			if run.Link.UnresolvedID != "" {
+				return fmt.Errorf("cannot redline unresolved hyperlink %q", run.Link.UnresolvedID)
+			}
+		}
+	}
+	for _, run := range b.Runs {
+		if run.Link.Target != "" && left.HyperlinkIDs[run.Link.Target] == "" {
+			return fmt.Errorf("redlining a new external hyperlink destination is not supported")
+		}
+	}
+	return nil
+}
+
+// TrackedChanges writes a tracked-changes copy of the left document
+// containing all changes from cs. The left document must be .docx.
+func TrackedChanges(left *model.Document, cs *model.ChangeSet, outPath string) error {
+	if err := CheckRedline(cs); err != nil {
+		return err
 	}
 
 	zr, err := zip.OpenReader(left.Path)
@@ -58,7 +130,22 @@ func TrackedChanges(left *model.Document, cs *model.ChangeSet, outPath string) e
 		return fmt.Errorf("open %s: %w", left.Path, err)
 	}
 	defer zr.Close()
+	return newRedline(cs).renderPackage(&zr.Reader, outPath)
+}
 
+// Write renders from the verified preview input. Do not
+// reopen the path between verifying its contents and reading the ZIP.
+func (plan *Redline) Write(zr *zip.Reader, outPath string) error {
+	if err := CheckRedline(plan.cs); err != nil {
+		return err
+	}
+	return plan.renderPackage(zr, outPath)
+}
+
+func (plan *Redline) renderPackage(zr *zip.Reader, outPath string) error {
+	cs := plan.cs
+	left := cs.Left
+	var err error
 	var docXML []byte
 	var otherFiles []*zip.File
 	for _, f := range zr.File {
@@ -89,190 +176,369 @@ func TrackedChanges(left *model.Document, cs *model.ChangeSet, outPath string) e
 		return fmt.Errorf("document.xml has no w:body")
 	}
 
-	if err := applyChanges(body, left, cs); err != nil {
+	if err := plan.applyChanges(body); err != nil {
 		return err
 	}
 
-	prefixes := collectPrefixes(docXML)
-	outXML := serialize(root, prefixes)
+	outXML, err := serialize(root)
+	if err != nil {
+		return fmt.Errorf("serialize document.xml: %w", err)
+	}
 
-	return createZip(outPath, otherFiles, outXML)
+	return createZip(outPath, otherFiles, outXML, left.Path, cs.Right.Path)
 }
 
 // ---------------------------------------------------------------------------
 // Change application
 // ---------------------------------------------------------------------------
 
-type idGen struct{ n int }
-
-func (g *idGen) next() string {
-	g.n++
-	return fmt.Sprintf("%d", 1000+g.n)
+type revisions struct {
+	nextID  int
+	now     string
+	linkIDs map[string]string
+	formats map[*model.Run]*node
+	layouts map[*model.Block]*node
 }
 
-func applyChanges(body *node, left *model.Document, cs *model.ChangeSet) error {
-	// Map ElemIndex -> original body element. ElemIndex counts only
-	// w:p / w:tbl children, matching the extractor's traversal.
-	byIndex := make(map[int]*node)
-	elemIdx := 0
-	for _, c := range body.children {
-		switch c.name.Local {
-		case "p", "tbl":
-			byIndex[elemIdx] = c
-			elemIdx++
+func (r *revisions) mark(kind string) *node {
+	r.nextID++
+	return changeMark(kind, fmt.Sprint(r.nextID), r.now)
+}
+
+// The last paragraph has no following paragraph break. If both versions
+// end with unpaired replacements, give their final text a shared paragraph
+// so neither Accept nor Reject leaves a trailing empty paragraph. Keep
+// the report's delete/insert classifications intact.
+func paragraphOps(cs *model.ChangeSet) []model.Op {
+	ops := cs.Ops
+	last := len(ops) - 1
+	if last < 1 || ops[last].Kind != model.OpInsert {
+		return ops
+	}
+	i := last - 1
+	for i >= 0 && ops[i].Kind == model.OpInsert {
+		i--
+	}
+	if i < 0 || ops[i].Kind != model.OpDelete ||
+		cs.Left.Blocks[ops[i].Left].Kind != model.BlockParagraph ||
+		cs.Right.Blocks[ops[last].Right].Kind != model.BlockParagraph {
+		return ops
+	}
+	result := slices.Clone(ops[:i])
+	result = append(result, ops[i+1:last]...)
+	return append(result, model.Op{Kind: model.OpModify, Left: ops[i].Left, Right: ops[last].Right,
+		MovedFrom: ops[i].MovedFrom, MovedTo: ops[last].MovedTo})
+}
+
+// A paragraph immediately before a table has no following paragraph
+// to merge into. Track the preceding break, as at the document end.
+func paragraphBreaks(ops []model.Op) []string {
+	marks := make([]string, len(ops))
+	for i, op := range ops {
+		if len(op.Rows) > 0 || (op.Kind != model.OpDelete && op.Kind != model.OpInsert) {
+			continue
+		}
+		marks[i] = op.Kind.String()
+		if i+1 < len(ops) && len(ops[i+1].Rows) == 0 {
+			continue
+		}
+		before := i - 1
+		for before >= 0 && marks[before] == marks[i] {
+			before--
+		}
+		if before >= 0 && len(ops[before].Rows) == 0 && marks[before] == "" {
+			marks[before] = marks[i]
+			marks[i] = ""
 		}
 	}
+	return marks
+}
 
-	now := time.Now().UTC().Format(dateFmt)
-	g := &idGen{}
+// Keep the outer index so insertions can sit beside a control while
+// changes to its contents stay under the original sdtContent. Descend
+// only through controls, never through a nested table or a paragraph.
+type sourceNode struct {
+	node  *node
+	outer int
+}
 
-	var newChildren []*node
-	for _, op := range cs.Ops {
+func indexChildren(parent *node, tags ...string) []sourceNode {
+	var sources []sourceNode
+	var visit func(*node, int)
+	visit = func(n *node, outer int) {
+		if slices.Contains(tags, n.name.Local) {
+			sources = append(sources, sourceNode{n, outer})
+		} else if n.name.Local == "sdt" {
+			if content := findChild(n, "sdtContent"); content != nil {
+				for _, child := range content.children {
+					visit(child, outer)
+				}
+			}
+		}
+	}
+	for i, child := range parent.children {
+		visit(child, i)
+	}
+	return sources
+}
+
+func (plan *Redline) applyChanges(body *node) error {
+	cs, left := plan.cs, plan.cs.Left
+	rev := &revisions{nextID: 1000, now: time.Now().UTC().Format(dateFmt), linkIDs: left.HyperlinkIDs}
+	sources := indexChildren(body, "p", "tbl")
+	if len(sources) != len(left.Blocks) {
+		return fmt.Errorf("original document changed: unexpected block count")
+	}
+	// A destination may precede its source. Capture both the formatting
+	// and the paragraph layout before any revision marks are applied.
+	rev.layouts = make(map[*model.Block]*node)
+	for _, op := range plan.ops {
+		if len(op.MovedFrom) != 0 {
+			block := &left.Blocks[op.Left]
+			p := sources[op.Left].node
+			if err := rev.indexFormats(p, *block); err != nil {
+				return err
+			}
+			rev.layouts[block] = movedProperties(p)
+		}
+	}
+	var result []*node
+	consumed := 0
+	marks := paragraphBreaks(plan.ops)
+	for i, op := range plan.ops {
+		mark := marks[i]
+		if op.Kind == model.OpInsert {
+			var added *node
+			var err error
+			if cs.Right.Blocks[op.Right].Kind == model.BlockTable {
+				added, err = plan.applyTable(rev, nil, op.Rows, nil, cs.Right.Blocks[op.Right].Table)
+			} else {
+				block := &cs.Right.Blocks[op.Right]
+				added, err = rev.insertParagraph(*block, plan.edits[block], rev.layouts[plan.movedParagraphs[block]])
+				if err == nil && mark == "insert" {
+					rev.markBreak(added, "ins")
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("insert block %d: %w", op.Right, err)
+			}
+			result = append(result, added)
+			continue
+		}
+		src := sources[op.Left]
+		if src.outer >= consumed {
+			result = append(result, body.children[consumed:src.outer+1]...)
+			consumed = src.outer + 1
+		} else if i > 0 && plan.ops[i-1].Kind == model.OpInsert {
+			return fmt.Errorf("cannot insert between blocks of a Word content control")
+		}
+		p := src.node
+		if left.Blocks[op.Left].Kind == model.BlockTable {
+			if op.Kind != model.OpKeep {
+				var right *model.Table
+				if op.Right >= 0 {
+					right = cs.Right.Blocks[op.Right].Table
+				}
+				if _, err := plan.applyTable(rev, p, op.Rows, left.Blocks[op.Left].Table, right); err != nil {
+					return fmt.Errorf("table #%d: %w", op.Left, err)
+				}
+			}
+			continue
+		}
 		switch op.Kind {
-		case model.OpKeep:
-			n := byIndex[op.Left]
-			if n != nil {
-				newChildren = append(newChildren, n)
-			}
 		case model.OpDelete:
-			n := byIndex[op.Left]
-			if n == nil {
-				continue
+			block := &left.Blocks[op.Left]
+			if regions := plan.edits[block]; regions != nil {
+				if err := rev.rebuildContent(p, *block, regions); err != nil {
+					return err
+				}
+			} else {
+				rev.deleteRuns(p)
 			}
-			markParagraphDeleted(n, g.next(), now)
-			newChildren = append(newChildren, n)
-		case model.OpInsert:
-			rb := cs.Right.Blocks[op.Right]
-			newChildren = append(newChildren, buildInsertedParagraph(rb, g.next(), now))
 		case model.OpModify:
-			lb := left.Blocks[op.Left]
-			rb := cs.Right.Blocks[op.Right]
-			orig := byIndex[op.Left]
-			if orig == nil {
-				continue
+			lb, rb := &left.Blocks[op.Left], &cs.Right.Blocks[op.Right]
+			if err := plan.modify(rev, p, lb, rb); err != nil {
+				return fmt.Errorf("modify block %d: %w", op.Left, err)
 			}
-			rebuildModifiedParagraph(orig, lb, rb, g, now)
-			newChildren = append(newChildren, orig)
+		}
+		switch mark {
+		case "insert":
+			rev.markBreak(p, "ins")
+		case "delete":
+			rev.markBreak(p, "del")
 		}
 	}
-
-	// Preserve non-block body children (sectPr, etc.) at the end.
-	for _, c := range body.children {
-		if c.name.Local != "p" && c.name.Local != "tbl" {
-			newChildren = append(newChildren, c)
-		}
-	}
-	body.children = newChildren
+	body.children = append(result, body.children[consumed:]...)
 	return nil
 }
 
-// markParagraphDeleted converts a paragraph's runs into deleted text
-// and marks the paragraph mark itself as deleted, so Word treats the
-// whole paragraph removal as one tracked change.
-func markParagraphDeleted(p *node, id, now string) {
-	// Paragraph-mark deletion lives in w:pPr/w:rPr/w:del.
-	pPr := findChild(p, "pPr")
-	if pPr == nil {
-		pPr = wEl("pPr")
-		p.children = append([]*node{pPr}, p.children...)
+func paragraphProperties(p *node) *node {
+	if props := findChild(p, "pPr"); props != nil {
+		return props
 	}
-	rPr := findChild(pPr, "rPr")
-	if rPr == nil {
-		rPr = wEl("rPr")
-		pPr.children = append(pPr.children, rPr)
-	}
-	rPr.children = append(rPr.children, changeMark("del", id, now))
+	props := wEl("pPr")
+	p.children = append([]*node{props}, p.children...)
+	return props
+}
 
-	// Wrap every run in w:del and rename w:t to w:delText.
-	var out []*node
-	for _, c := range p.children {
-		if c.name.Local == "r" {
+func (r *revisions) markBreak(p *node, kind string) {
+	props := paragraphProperties(p)
+	runProps := findChild(props, "rPr")
+	if runProps == nil {
+		runProps = wEl("rPr")
+		pos := len(props.children)
+		for i, c := range props.children {
+			if c.name.Local == "sectPr" || c.name.Local == "pPrChange" {
+				pos = i
+				break
+			}
+		}
+		props.children = slices.Insert(props.children, pos, runProps)
+	}
+	runProps.children = slices.Insert(runProps.children, 0, r.mark(kind))
+}
+
+func (r *revisions) deleteRuns(parent *node) {
+	for i, c := range parent.children {
+		switch c.name.Local {
+		case "r":
 			renameTextElements(c, "t", "delText")
-			d := changeMark("del", id, now)
-			d.children = append(d.children, c)
-			out = append(out, d)
-		} else {
-			out = append(out, c)
+			del := r.mark("del")
+			del.children = []*node{c}
+			parent.children[i] = del
+		case "hyperlink", "ins":
+			r.deleteRuns(c)
 		}
 	}
-	p.children = out
 }
 
-// buildInsertedParagraph creates a new paragraph whose content and
-// paragraph mark are tracked as insertions.
-func buildInsertedParagraph(rb model.Block, id, now string) *node {
+func (r *revisions) insertParagraph(b model.Block, regions []region, moved *node) (*node, error) {
 	p := wEl("p")
-
-	pPr := wEl("pPr")
-	if rb.Style != "" {
-		pPr.children = append(pPr.children, wEl("pStyle", valAttr(rb.Style)))
-	}
-	rPr := wEl("rPr")
-	rPr.children = append(rPr.children, changeMark("ins", id, now))
-	pPr.children = append(pPr.children, rPr)
-	p.children = append(p.children, pPr)
-
-	if len(rb.Runs) > 0 {
-		ins := changeMark("ins", id, now)
-		for _, r := range rb.Runs {
-			ins.children = append(ins.children, buildRun(r, false))
+	if moved != nil {
+		p.children = []*node{moved}
+	} else {
+		p = withProperties("p", b.Properties)
+		props := paragraphProperties(p)
+		if b.Style != "" {
+			props.children = slices.Insert(props.children, 0, wEl("pStyle", valAttr(b.Style)))
 		}
-		p.children = append(p.children, ins)
 	}
-	return p
+	if regions != nil {
+		return p, r.appendSpans(p, regions[0].content)
+	}
+	return p, r.appendSpans(p, []span{{kind: spanIns, runs: b.Runs}})
 }
 
-// rebuildModifiedParagraph rewrites a paragraph in place: the original
-// w:pPr is preserved, and the run content is replaced by keep/del/ins
-// spans derived from a character-level diff of the two versions, with
-// formatting attributed from the source run of each character.
-//
-// v1 limitation: run properties are reconstructed from the extracted
-// model, so exotic run content (hyperlinks, bookmarks, fields) inside
-// a modified paragraph is lost. Unchanged paragraphs keep their
-// original XML untouched.
-func rebuildModifiedParagraph(orig *node, lb, rb model.Block, g *idGen, now string) {
-	// Keep only the paragraph properties.
-	var pPr *node
-	for _, c := range orig.children {
-		if c.name.Local == "pPr" {
-			pPr = c
-			break
+func (r *revisions) modifyParagraph(p *node, left, right model.Block, regions []region, moved *node) error {
+	if left.Style != right.Style || moved != nil {
+		props := paragraphProperties(p)
+		if findChild(props, "pPrChange") != nil {
+			return fmt.Errorf("resolve the existing paragraph property revision before changing its style")
 		}
+		// Store the previous paragraph properties for Reject. Paragraph
+		// mark formatting and section properties are tracked separately.
+		old := wEl("pPr")
+		var current []*node
+		if moved != nil {
+			// A move into a shared final paragraph replaces the layout,
+			// while rejecting the change must recover the previous one.
+			for _, prop := range moved.children {
+				if prop.name.Local != "rPr" {
+					current = append(current, prop)
+				}
+			}
+		} else if right.Style != "" {
+			current = append(current, wEl("pStyle", valAttr(right.Style)))
+		}
+		for _, prop := range props.children {
+			if prop.name.Local != "rPr" && prop.name.Local != "sectPr" {
+				old.children = append(old.children, prop)
+			}
+			if prop.name.Local == "rPr" || prop.name.Local == "sectPr" || moved == nil && prop.name.Local != "pStyle" {
+				current = append(current, prop)
+			}
+		}
+		change := r.mark("pPrChange")
+		change.children = []*node{old}
+		props.children = append(current, change)
 	}
-	orig.children = nil
-	if pPr != nil {
-		orig.children = append(orig.children, pPr)
+	if slices.Equal(left.Runs, right.Runs) && slices.Equal(left.Inline, right.Inline) {
+		return nil
 	}
+	if err := r.indexFormats(p, left); err != nil {
+		return err
+	}
+	return r.rebuildContent(p, left, regions)
+}
 
-	spans := runSpans(lb.Runs, rb.Runs)
+// Hyperlinks contain revision marks, which in turn contain the runs.
+// Never copy a relationship ID from the other package. The same ID can
+// point at an entirely different destination in the original document.
+func (r *revisions) appendSpans(p *node, spans []span) error {
+	var previous model.Hyperlink
+	parent := p
 	for _, sp := range spans {
-		switch sp.kind {
-		case spanKeep:
-			for _, r := range sp.runs {
-				orig.children = append(orig.children, buildRun(r, false))
+		var revision *node
+		kind := "ins"
+		if sp.kind == spanDel {
+			kind = "del"
+		}
+		var start, end *node
+		if sp.moveID != 0 {
+			kind, start, end = r.moveMarkers(sp)
+			p.children = append(p.children, start)
+			parent, previous = p, model.Hyperlink{}
+		}
+		for i, run := range sp.runs {
+			if link := run.Link; link != previous {
+				parent = p
+				revision = nil
+				if link.UnresolvedID != "" {
+					return fmt.Errorf("cannot redline unresolved hyperlink %q", link.UnresolvedID)
+				}
+				if link != (model.Hyperlink{}) {
+					parent = wEl("hyperlink")
+					if link.Target != "" {
+						id := r.linkIDs[link.Target]
+						if id == "" {
+							return fmt.Errorf("redlining a new external hyperlink destination is not supported")
+						}
+						parent.attrs = append(parent.attrs, xml.Attr{Name: xml.Name{Space: relNS, Local: "id"}, Value: id})
+					}
+					if link.Anchor != "" {
+						parent.attrs = append(parent.attrs, xml.Attr{Name: xml.Name{Space: wordNS, Local: "anchor"}, Value: link.Anchor})
+					}
+					p.children = append(p.children, parent)
+				}
+				previous = link
 			}
-		case spanDel:
-			d := changeMark("del", g.next(), now)
-			for _, r := range sp.runs {
-				d.children = append(d.children, buildRun(r, true))
+			dest := parent
+			if sp.kind != spanKeep {
+				if revision == nil {
+					revision = r.mark(kind)
+					parent.children = append(parent.children, revision)
+				}
+				dest = revision
 			}
-			orig.children = append(orig.children, d)
-		case spanIns:
-			ins := changeMark("ins", g.next(), now)
-			for _, r := range sp.runs {
-				ins.children = append(ins.children, buildRun(r, false))
+			var props *node
+			if sp.origins != nil {
+				props = r.formats[sp.origins[i]]
 			}
-			orig.children = append(orig.children, ins)
+			dest.children = append(dest.children, buildRun(run, kind == "del", props))
+		}
+		if end != nil {
+			p.children = append(p.children, end)
+			parent, previous = p, model.Hyperlink{}
 		}
 	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
 // Paragraph diff (token + character)
 // ---------------------------------------------------------------------------
 
-type spanKind int
+type spanKind uint8
 
 const (
 	spanKeep spanKind = iota
@@ -281,8 +547,10 @@ const (
 )
 
 type span struct {
-	kind spanKind
-	runs []model.Run // consecutive same-kind segments, coalesced by formatting
+	moveID  int
+	kind    spanKind
+	runs    []model.Run  // consecutive same-kind segments, coalesced by formatting
+	origins []*model.Run // parallel references into the original, when available
 }
 
 // runSpans diffs two run sequences via a two-level token + character
@@ -297,11 +565,11 @@ func runSpans(a, b []model.Run) []span {
 }
 
 // token is a maximal run of characters sharing both a character class
-// (word, whitespace, or other) and a formatting. The paragraph diff
+// (word, digits, whitespace, or other) and a formatting. The paragraph diff
 // works at token granularity first so unchanged words are never
 // stitched together through interior letter matches (e.g. "uary"
-// matching across January/February); character-level refinement only
-// applies inside a paired, similar token.
+// matching across January/February). Separating digits also lets the
+// unchanged suffix of an ordinal such as "45th" match independently.
 type token struct {
 	run model.Run // Text is the token text; other fields are formatting
 	cls int
@@ -309,6 +577,7 @@ type token struct {
 
 const (
 	classWord = iota
+	classDigit
 	classSpace
 	classOther
 )
@@ -317,44 +586,73 @@ func charClass(ch rune) int {
 	switch {
 	case unicode.IsSpace(ch):
 		return classSpace
-	case unicode.IsLetter(ch) || unicode.IsDigit(ch):
+	case unicode.IsDigit(ch):
+		return classDigit
+	case unicode.IsLetter(ch):
 		return classWord
 	default:
 		return classOther
 	}
 }
 
-func (t token) equal(o token) bool {
-	return t.run.Text == o.run.Text && sameFormat(t.run, o.run)
-}
-
 func tokenizeRuns(runs []model.Run) []token {
-	var toks []token
+	// Avoid repeatedly copying the full formatting of every token as
+	// the slice grows. Cap the estimate for long, unbroken strings.
+	size := 0
+	for i := range runs {
+		size += len(runs[i].Text)
+	}
+	toks := make([]token, 0, min(4096, size/2+4))
+	var text strings.Builder
 	for _, r := range runs {
 		for _, ch := range r.Text {
 			cls := charClass(ch)
-			if n := len(toks); n > 0 && toks[n-1].cls == cls && sameFormat(toks[n-1].run, r) {
-				toks[n-1].run.Text += string(ch)
-				continue
+			n := len(toks)
+			// Adjacent punctuation has independent meaning, as in "),".
+			if n == 0 || cls == classOther || toks[n-1].cls != cls || !sameFormat(toks[n-1].run, r) {
+				if n > 0 {
+					toks[n-1].run.Text = text.String()
+					text.Reset()
+				}
+				toks = append(toks, token{run: r, cls: cls})
 			}
-			run := r
-			run.Text = string(ch)
-			toks = append(toks, token{run: run, cls: cls})
+			text.WriteRune(ch)
 		}
+	}
+	if len(toks) > 0 {
+		toks[len(toks)-1].run.Text = text.String()
 	}
 	return toks
 }
 
 func sameFormat(a, b model.Run) bool {
-	return a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline &&
-		a.Strike == b.Strike && a.Font == b.Font && a.Size == b.Size && a.Color == b.Color
+	a.Text, b.Text = "", ""
+	return a == b
 }
 
-// charRefineThreshold is the minimum normalized Levenshtein similarity
-// for a paired token to be diffed character-by-character. Below it the
-// token is replaced whole, so dissimilar words never share interior
-// letter keeps.
+// charRefineThreshold is the minimum similarity for refining nonnumeric
+// tokens. Dissimilar words are replaced whole.
 const charRefineThreshold = 0.6
+
+func refineTokenPair(a, b token) bool {
+	if a.cls != b.cls || !sameFormat(a.run, b.run) {
+		return false
+	}
+	x, y := a.run.Text, b.run.Text
+	if !fitsSpanTable(utf8.RuneCountInString(x), utf8.RuneCountInString(y)) {
+		return false
+	}
+	if a.cls == classDigit {
+		return true
+	}
+	// The shared ending of spelled-out tens can overwhelm the difference
+	// in value. Keep "fortieth" → "thirtieth" a whole-word replacement.
+	if a.cls == classWord && strings.HasSuffix(strings.ToLower(x), "tieth") &&
+		strings.HasSuffix(strings.ToLower(y), "tieth") && !strings.EqualFold(x, y) {
+		return false
+	}
+	return levenshteinSimilarity(x, y) >= charRefineThreshold
+}
 
 // levenshteinSimilarity returns 1 - editDistance/max(len(a), len(b))
 // over runes, in [0, 1].
@@ -385,98 +683,274 @@ func levenshteinSimilarity(a, b string) float64 {
 	return 1 - float64(prev[len(br)])/float64(max(len(ar), len(br)))
 }
 
-// maxSpanDPCells bounds the token LCS table, mirroring the block
-// diff's cap. Beyond it we degrade to whole-run diffing instead of
-// risking hundreds of MB on pathological paragraphs.
+// Bound every comparison level, including the whole-run fallback.
+// Include the sentinel row and column and avoid multiplying input lengths.
 const maxSpanDPCells = 25_000_000
 
-// charSpans computes a two-level edit script between two run
-// sequences: a token-level LCS first (see token), then character-level
-// refinement inside paired tokens whose formatting matches and whose
-// similarity clears charRefineThreshold. Returns ok=false when the
-// token middle (after common prefix/suffix trimming) exceeds
-// maxSpanDPCells.
-func charSpans(a, b []model.Run) ([]span, bool) {
-	ta, tb := tokenizeRuns(a), tokenizeRuns(b)
+func fitsSpanTable(n, m int) bool {
+	return n < maxSpanDPCells && m < maxSpanDPCells/(n+1)
+}
 
-	// Trim common prefix and suffix; most of a real paragraph is
-	// unchanged, so this keeps the DP table small.
-	p := 0
-	for p < len(ta) && p < len(tb) && ta[p].equal(tb[p]) {
+type spanStep struct {
+	kind spanKind
+	l, r int // -1 when the step does not consume this side
+}
+
+// A word is a better anchor than an interword space. Punctuation
+// separates digit groups: in 4.5 → 5.0 the decimal point stays put.
+func tokenWeight(t token) int32 {
+	switch t.cls {
+	case classSpace:
+		if wordSpaces(t.run.Text) {
+			return 1
+		}
+	case classDigit:
+		return 2
+	}
+	return 3
+}
+
+func commonEnds[T comparable](a, b []T) (p, s int) {
+	for p < len(a) && p < len(b) && a[p] == b[p] {
 		p++
 	}
-	s := 0
-	for s < len(ta)-p && s < len(tb)-p && ta[len(ta)-1-s].equal(tb[len(tb)-1-s]) {
+	for s < len(a)-p && s < len(b)-p && a[len(a)-1-s] == b[len(b)-1-s] {
 		s++
 	}
-	am, bm := ta[p:len(ta)-s], tb[p:len(tb)-s]
-	if len(am)*len(bm) > maxSpanDPCells {
-		return nil, false
-	}
+	return p, s
+}
 
-	type step struct {
-		kind spanKind
-		l, r int // indices into ta / tb; -1 when not applicable
-	}
-	steps := make([]step, 0, len(ta)+len(tb))
-	for i := 0; i < p; i++ {
-		steps = append(steps, step{spanKeep, i, i})
-	}
+// Tokens, characters and whole runs share the same LCS tie breaking.
+// Strip equal ends before allocating a single table. A pure insertion
+// or deletion needs no table, regardless of length.
+func spanSteps[T comparable](a, b []T, weight func(T) int32) ([]spanStep, bool) {
+	p, s := commonEnds(a, b)
+	return denseSteps(a[p:len(a)-s], b[p:len(b)-s], p, s, weight)
+}
 
-	// LCS length table over the token middle, same scheme as
-	// diff.lcsMiddle.
-	n, m := len(am), len(bm)
-	d := make([][]int32, n+1)
-	for i := range d {
-		d[i] = make([]int32, m+1)
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if am[i].equal(bm[j]) {
-				d[i][j] = d[i+1][j+1] + 1
-			} else if d[i+1][j] >= d[i][j+1] {
-				d[i][j] = d[i+1][j]
-			} else {
-				d[i][j] = d[i][j+1]
+func denseSteps[T comparable](a, b []T, p, s int, weight func(T) int32) ([]spanStep, bool) {
+	n, m := len(a), len(b)
+	var d []int32
+	if n > 0 && m > 0 {
+		if !fitsSpanTable(n, m) {
+			return nil, false
+		}
+		d = make([]int32, (n+1)*(m+1))
+		for i := n - 1; i >= 0; i-- {
+			score := int32(1)
+			if weight != nil {
+				score = weight(a[i])
+			}
+			for j := m - 1; j >= 0; j-- {
+				k := i*(m+1) + j
+				if a[i] == b[j] {
+					d[k] = d[k+m+2] + score
+				} else {
+					d[k] = max(d[k+m+1], d[k+1])
+				}
 			}
 		}
 	}
-	i, j := 0, 0
-	for i < n && j < m {
+	return traceSteps(n, m, p, s, func(i, j int) spanKind {
+		k := i*(m+1) + j
 		switch {
-		case am[i].equal(bm[j]):
-			steps = append(steps, step{spanKeep, p + i, p + j})
+		case i < n && j < m && a[i] == b[j]:
+			return spanKeep
+		case j == m || (i < n && d[k+m+1] >= d[k+1]):
+			return spanDel
+		default:
+			return spanIns
+		}
+	}), true
+}
+
+// Both aligners return indices in the original (untrimmed) sequences.
+func traceSteps(n, m, p, s int, direction func(i, j int) spanKind) []spanStep {
+	steps := make([]spanStep, 0, p+n+m+s)
+	for i := range p {
+		steps = append(steps, spanStep{spanKeep, i, i})
+	}
+	for i, j := 0, 0; i < n || j < m; {
+		switch direction(i, j) {
+		case spanKeep:
+			steps = append(steps, spanStep{spanKeep, p + i, p + j})
 			i++
 			j++
-		case d[i+1][j] >= d[i][j+1]:
-			steps = append(steps, step{spanDel, p + i, -1})
+		case spanDel:
+			steps = append(steps, spanStep{spanDel, p + i, -1})
 			i++
-		default:
-			steps = append(steps, step{spanIns, -1, p + j})
+		case spanIns:
+			steps = append(steps, spanStep{spanIns, -1, p + j})
 			j++
 		}
 	}
-	for ; i < n; i++ {
-		steps = append(steps, step{spanDel, p + i, -1})
+	for i := range s {
+		steps = append(steps, spanStep{spanKeep, p + n + i, p + m + i})
 	}
-	for ; j < m; j++ {
-		steps = append(steps, step{spanIns, -1, p + j})
+	return steps
+}
+
+// Interword spaces can belong to both readings of a replacement. Tabs
+// and line breaks, even when surrounded by changes, remain boundaries.
+func wordSpaces(text string) bool {
+	for _, r := range text {
+		if !unicode.Is(unicode.Zs, r) {
+			return false
+		}
 	}
-	for i := 0; i < s; i++ {
-		steps = append(steps, step{spanKeep, len(ta) - s + i, len(tb) - s + i})
+	return text != ""
+}
+
+// A one-sided edit can have several equivalent locations among repeated
+// tokens. Move a keep only onto an identical token (including its style)
+// so the displayed change contains the complete clause or reference.
+func placeTokenEdits(steps []spanStep, a, b []token) {
+	for i := 0; i < len(steps); {
+		if steps[i].kind == spanKeep {
+			i++
+			continue
+		}
+		start := i
+		for i < len(steps) && steps[i].kind != spanKeep {
+			i++
+		}
+		kind := steps[start].kind
+		if steps[i-1].kind != kind {
+			continue // a two-sided replacement
+		}
+		side, at := a, steps[start].l
+		if kind == spanIns {
+			side, at = b, steps[start].r
+		}
+		n := i - start
+		end := at + n
+		// Exchange the matching steps with one end of the edit. The
+		// longer side's token indexes already have the correct order.
+		swap := func(keep, change int) {
+			k, c := &steps[keep], &steps[change]
+			k.kind, c.kind = kind, spanKeep
+			if kind == spanIns {
+				k.l, c.l = c.l, k.l
+			} else {
+				k.r, c.r = c.r, k.r
+			}
+		}
+		// When a word repeats, keep the first copy in its context.
+		if n == 2 && i+2 < len(steps) && steps[i+1].kind == spanKeep && steps[i+2].kind == spanKeep &&
+			wordSpaces(side[at].run.Text) && side[at+1].cls == classWord &&
+			slices.Equal(side[at:end], side[end:end+2]) && side[at] == side[end+2] {
+			swap(i, start)
+			swap(i+1, start+1)
+			swap(i+2, i)
+			i += 3
+			continue
+		}
+		if start == 0 || steps[start-1].kind != spanKeep || side[at-1] != side[end-1] {
+			continue
+		}
+		last := side[end-1].run.Text
+		switch {
+		case last == "(" || last == "[" || last == "{":
+			// Section 3.2(g) → 3.2(c)(g) adds "(c)", not "c)(".
+			swap(start-1, i-1)
+		case wordSpaces(last) && start >= 2 && steps[start-2].kind == kind:
+			// Join the comma and the rest of ", at its discretion,".
+			swap(start-1, i-1)
+		case n >= 3 && start >= 3 && steps[start-2].kind == spanKeep && steps[start-3].kind == spanKeep &&
+			wordSpaces(last) && wordSpaces(side[end-3].run.Text) &&
+			slices.Equal(side[at-3:at], side[end-3:end]):
+			// Keep the conjunction attached to the following clause.
+			switch strings.ToLower(side[end-2].run.Text) {
+			case "and", "or", "nor", "but":
+				for k := 1; k <= 3; k++ {
+					swap(start-k, i-k)
+				}
+			}
+		}
+	}
+}
+
+// charSpans computes a two-level edit script between two run
+// sequences: a token-level LCS first (see token), then character-level
+// refinement inside matching-format digit pairs and similar words.
+// Returns ok=false when the token middle (after trimming the common
+// prefix and suffix) exceeds maxSpanDPCells.
+func charSpans(a, b []model.Run) ([]span, bool) {
+	ta, tb := tokenizeRuns(a), tokenizeRuns(b)
+
+	steps, ok := tokenSteps(ta, tb)
+	if !ok {
+		return nil, false
+	}
+	placeTokenEdits(steps, ta, tb)
+
+	// Coalesce consecutive edits without copying the entire prefix
+	// on every append in a long unchanged or one-sided paragraph.
+	var spans []span
+	var text strings.Builder
+	coalesce := func(kind spanKind, r model.Run) {
+		n := len(spans)
+		if n == 0 || spans[n-1].kind != kind || !sameFormat(spans[n-1].runs[0], r) {
+			text.Reset()
+			spans = append(spans, span{kind: kind, runs: []model.Run{r}})
+		}
+		text.WriteString(r.Text)
+		spans[len(spans)-1].runs[0].Text = text.String()
 	}
 
-	// Emit spans, pairing delete+insert gaps positionally and
-	// refining similar pairs at character level.
-	var spans []span
+	// LCS can match spaces between otherwise unrelated words. Buffer both
+	// readings so "in accordance with" → "pursuant to" stays one replacement.
+	var deleted, inserted, spaces []model.Run
+	flush := func() {
+		// An extra word can align the following space with an internal one,
+		// e.g. "to " → "accordance with ". Keep the common trailing space.
+		d, i := len(deleted), len(inserted)
+		for d > 0 && i > 0 && deleted[d-1] == inserted[i-1] && wordSpaces(deleted[d-1].Text) {
+			d--
+			i--
+		}
+		for _, r := range deleted[:d] {
+			coalesce(spanDel, r)
+		}
+		for _, r := range inserted[:i] {
+			coalesce(spanIns, r)
+		}
+		for _, r := range deleted[d:] {
+			coalesce(spanKeep, r)
+		}
+		for _, r := range spaces {
+			coalesce(spanKeep, r)
+		}
+		deleted, inserted, spaces = deleted[:0], inserted[:0], spaces[:0]
+	}
 	appendRun := func(kind spanKind, r model.Run) {
-		if n := len(spans); n > 0 && spans[n-1].kind == kind &&
-			len(spans[n-1].runs) > 0 &&
-			sameFormat(spans[n-1].runs[len(spans[n-1].runs)-1], r) {
-			spans[n-1].runs[len(spans[n-1].runs)-1].Text += r.Text
+		if kind == spanKeep {
+			if len(deleted) > 0 || len(inserted) > 0 {
+				if wordSpaces(r.Text) {
+					spaces = append(spaces, r)
+					return
+				}
+				flush()
+			}
+			coalesce(spanKeep, r)
 			return
 		}
-		spans = append(spans, span{kind: kind, runs: []model.Run{r}})
+		if len(spaces) > 0 {
+			// Leave the gap between two pure insertions or two pure
+			// deletions untouched. Only replacements need both copies.
+			if (kind == spanDel && len(inserted) == 0) || (kind == spanIns && len(deleted) == 0) {
+				flush()
+			} else {
+				deleted = append(deleted, spaces...)
+				inserted = append(inserted, spaces...)
+				spaces = spaces[:0]
+			}
+		}
+		if kind == spanDel {
+			deleted = append(deleted, r)
+		} else {
+			inserted = append(inserted, r)
+		}
 	}
 	for i := 0; i < len(steps); {
 		if steps[i].kind == spanKeep {
@@ -494,17 +968,7 @@ func charSpans(a, b []model.Run) ([]span, bool) {
 			i++
 		}
 		for k := 0; k < min(len(dels), len(ins)); k++ {
-			lt, rt := ta[dels[k]].run, tb[ins[k]].run
-			if sameFormat(lt, rt) && levenshteinSimilarity(lt.Text, rt.Text) >= charRefineThreshold {
-				for _, sp := range charPairSpans(lt, rt) {
-					for _, r := range sp.runs {
-						appendRun(sp.kind, r)
-					}
-				}
-			} else {
-				appendRun(spanDel, lt)
-				appendRun(spanIns, rt)
-			}
+			emitTokenPair(ta[dels[k]], tb[ins[k]], appendRun)
 		}
 		for _, di := range dels[min(len(dels), len(ins)):] {
 			appendRun(spanDel, ta[di].run)
@@ -513,161 +977,79 @@ func charSpans(a, b []model.Run) ([]span, bool) {
 			appendRun(spanIns, tb[ii].run)
 		}
 	}
+	flush()
 	return spans, true
 }
 
-// charPairSpans diffs two single-format tokens (sameFormat must hold)
-// at character granularity and coalesces consecutive steps into spans
-// by kind. Used only inside token pairs similar enough to refine.
-func charPairSpans(a, b model.Run) []span {
+func emitTokenPair(left, right token, emit func(spanKind, model.Run)) {
+	a, b := left.run, right.run
+	if !refineTokenPair(left, right) {
+		emit(spanDel, a)
+		emit(spanIns, b)
+		return
+	}
+
 	ar, br := []rune(a.Text), []rune(b.Text)
-	p := 0
-	for p < len(ar) && p < len(br) && ar[p] == br[p] {
-		p++
-	}
-	s := 0
-	for s < len(ar)-p && s < len(br)-p && ar[len(ar)-1-s] == br[len(br)-1-s] {
-		s++
-	}
-	am, bm := ar[p:len(ar)-s], br[p:len(br)-s]
-
-	type step struct {
-		kind spanKind
-		l, r int // indices into ar / br; -1 when not applicable
-	}
-	steps := make([]step, 0, len(ar)+len(br))
-	for i := 0; i < p; i++ {
-		steps = append(steps, step{spanKeep, i, i})
-	}
-
-	n, m := len(am), len(bm)
-	d := make([][]int32, n+1)
-	for i := range d {
-		d[i] = make([]int32, m+1)
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if am[i] == bm[j] {
-				d[i][j] = d[i+1][j+1] + 1
-			} else if d[i+1][j] >= d[i][j+1] {
-				d[i][j] = d[i+1][j]
-			} else {
-				d[i][j] = d[i][j+1]
+	// Compare equal-width numbers by place. A transposition like 25 → 52
+	// should replace both digits, not keep a digit that moved.
+	if left.cls == classDigit && len(ar) == len(br) {
+		for i := 0; i < len(ar); {
+			equal := ar[i] == br[i]
+			j := i + 1
+			for j < len(ar) && (ar[j] == br[j]) == equal {
+				j++
 			}
+			a.Text = string(ar[i:j])
+			if equal {
+				emit(spanKeep, a)
+			} else {
+				emit(spanDel, a)
+				b.Text = string(br[i:j])
+				emit(spanIns, b)
+			}
+			i = j
 		}
-	}
-	i, j := 0, 0
-	for i < n && j < m {
-		switch {
-		case am[i] == bm[j]:
-			steps = append(steps, step{spanKeep, p + i, p + j})
-			i++
-			j++
-		case d[i+1][j] >= d[i][j+1]:
-			steps = append(steps, step{spanDel, p + i, -1})
-			i++
-		default:
-			steps = append(steps, step{spanIns, -1, p + j})
-			j++
-		}
-	}
-	for ; i < n; i++ {
-		steps = append(steps, step{spanDel, p + i, -1})
-	}
-	for ; j < m; j++ {
-		steps = append(steps, step{spanIns, -1, p + j})
-	}
-	for i := 0; i < s; i++ {
-		steps = append(steps, step{spanKeep, len(ar) - s + i, len(br) - s + i})
+		return
 	}
 
-	var spans []span
-	for _, st := range steps {
-		kind := st.kind
-		var r model.Run
-		if kind == spanIns {
+	// The full matrix fits, so the trimmed character diff also fits.
+	steps, _ := spanSteps(ar, br, nil)
+	for len(steps) > 0 {
+		first := steps[0]
+		n := 1
+		for n < len(steps) && steps[n].kind == first.kind {
+			n++
+		}
+		r := a
+		if first.kind == spanIns {
 			r = b
-			r.Text = string(br[st.r])
+			r.Text = string(br[first.r : first.r+n])
 		} else {
-			r = a
-			r.Text = string(ar[st.l])
+			r.Text = string(ar[first.l : first.l+n])
 		}
-		if n := len(spans); n > 0 && spans[n-1].kind == kind {
-			spans[n-1].runs[len(spans[n-1].runs)-1].Text += r.Text
-			continue
-		}
-		spans = append(spans, span{kind: kind, runs: []model.Run{r}})
+		emit(first.kind, r)
+		steps = steps[n:]
 	}
-	return spans
 }
 
-// runSpansCoarse diffs two run sequences whole-run at a time
-// (equality = text + formatting signature). Fallback for paragraphs
-// too large for the character DP.
+// Fall back to replacing the whole region if even the whole-run
+// alignment exceeds the budget. Keep both input sequences intact.
 func runSpansCoarse(a, b []model.Run) []span {
-	n, m := len(a), len(b)
-	d := make([][]int32, n+1)
-	for i := range d {
-		d[i] = make([]int32, m+1)
+	steps, ok := spanSteps(a, b, nil)
+	if !ok {
+		return []span{{kind: spanDel, runs: a}, {kind: spanIns, runs: b}}
 	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if a[i].Signature() == b[j].Signature() {
-				d[i][j] = d[i+1][j+1] + 1
-			} else if d[i+1][j] >= d[i][j+1] {
-				d[i][j] = d[i+1][j]
-			} else {
-				d[i][j] = d[i][j+1]
-			}
-		}
-	}
-
-	type step struct {
-		kind spanKind
-		l, r int
-	}
-	var steps []step
-	i, j := 0, 0
-	for i < n && j < m {
-		switch {
-		case a[i].Signature() == b[j].Signature():
-			steps = append(steps, step{spanKeep, i, j})
-			i++
-			j++
-		case d[i+1][j] >= d[i][j+1]:
-			steps = append(steps, step{spanDel, i, -1})
-			i++
-		default:
-			steps = append(steps, step{spanIns, -1, j})
-			j++
-		}
-	}
-	for ; i < n; i++ {
-		steps = append(steps, step{spanDel, i, -1})
-	}
-	for ; j < m; j++ {
-		steps = append(steps, step{spanIns, -1, j})
-	}
-
-	// Group consecutive steps of the same kind.
 	var spans []span
-	k := 0
-	for k < len(steps) {
-		kind := steps[k].kind
-		var sp span
-		sp.kind = kind
-		for k < len(steps) && steps[k].kind == kind {
-			s := steps[k]
-			if kind == spanKeep {
-				sp.runs = append(sp.runs, a[s.l])
-			} else if kind == spanDel {
-				sp.runs = append(sp.runs, a[s.l])
-			} else {
-				sp.runs = append(sp.runs, b[s.r])
-			}
-			k++
+	for _, step := range steps {
+		if len(spans) == 0 || spans[len(spans)-1].kind != step.kind {
+			spans = append(spans, span{kind: step.kind})
 		}
-		spans = append(spans, sp)
+		sp := &spans[len(spans)-1]
+		if step.kind == spanIns {
+			sp.runs = append(sp.runs, b[step.r])
+		} else {
+			sp.runs = append(sp.runs, a[step.l])
+		}
 	}
 	return spans
 }
@@ -684,10 +1066,13 @@ func valAttr(v string) xml.Attr {
 	return xml.Attr{Name: xml.Name{Space: wordNS, Local: "val"}, Value: v}
 }
 
-// changeMark builds a w:del or w:ins element with tracking metadata.
+// A grid snapshot uses CT_Markup, which carries an ID alone.
 func changeMark(kind, id, now string) *node {
-	return wEl(kind,
-		xml.Attr{Name: xml.Name{Space: wordNS, Local: "id"}, Value: id},
+	key := xml.Attr{Name: xml.Name{Space: wordNS, Local: "id"}, Value: id}
+	if kind == "tblGridChange" {
+		return wEl(kind, key)
+	}
+	return wEl(kind, key,
 		xml.Attr{Name: xml.Name{Space: wordNS, Local: "author"}, Value: author},
 		xml.Attr{Name: xml.Name{Space: wordNS, Local: "date"}, Value: now},
 	)
@@ -695,53 +1080,39 @@ func changeMark(kind, id, now string) *node {
 
 // buildRun reconstructs a w:r element from the model. When delText is
 // true the text node becomes w:delText (deleted text).
-func buildRun(r model.Run, delText bool) *node {
+func buildRun(r model.Run, delText bool, original *node) *node {
 	rn := wEl("r")
-
-	var rPr *node
-	ensure := func(local string) {
-		if rPr == nil {
-			rPr = wEl("rPr")
-			rn.children = append(rn.children, rPr)
-		}
-	}
-	if r.Bold {
-		ensure("b")
-		rPr.children = append(rPr.children, wEl("b"))
-	}
-	if r.Italic {
-		ensure("i")
-		rPr.children = append(rPr.children, wEl("i"))
-	}
-	if r.Underline {
-		ensure("u")
-		rPr.children = append(rPr.children, wEl("u", valAttr("single")))
-	}
-	if r.Strike {
-		ensure("strike")
-		rPr.children = append(rPr.children, wEl("strike"))
-	}
-	if r.Font != "" {
-		ensure("rFonts")
-		rPr.children = append(rPr.children, wEl("rFonts",
-			xml.Attr{Name: xml.Name{Space: wordNS, Local: "ascii"}, Value: r.Font}))
-	}
-	if r.Size != "" {
-		ensure("sz")
-		rPr.children = append(rPr.children, wEl("sz", valAttr(r.Size)))
-	}
-	if r.Color != "" {
-		ensure("color")
-		rPr.children = append(rPr.children, wEl("color", valAttr(r.Color)))
+	if original != nil {
+		rn.children = append(rn.children, original)
+	} else if props := runProperties(r); props != nil {
+		rn.children = append(rn.children, props)
 	}
 
 	tLocal := "t"
 	if delText {
 		tLocal = "delText"
 	}
-	t := wEl(tLocal, xml.Attr{Name: xml.Name{Space: xmlNS, Local: "space"}, Value: "preserve"})
-	t.text = r.Text
-	rn.children = append(rn.children, t)
+	// Word represents tabs and manual line breaks as run children.
+	for text := r.Text; text != ""; {
+		i := strings.IndexAny(text, "\t\n")
+		if i < 0 {
+			i = len(text)
+		}
+		if i > 0 {
+			t := wEl(tLocal, xml.Attr{Name: xml.Name{Space: xmlNS, Local: "space"}, Value: "preserve"})
+			t.text = text[:i]
+			rn.children = append(rn.children, t)
+		}
+		if i == len(text) {
+			break
+		}
+		tag := "br"
+		if text[i] == '\t' {
+			tag = "tab"
+		}
+		rn.children = append(rn.children, wEl(tag))
+		text = text[i+1:]
+	}
 	return rn
 }
 
@@ -822,198 +1193,94 @@ func parseXML(data []byte) (*node, error) {
 	return root, nil
 }
 
-// collectPrefixes maps namespace URLs to the prefixes declared on the
-// document root. encoding/xml consumes xmlns declarations while
-// parsing, so they are recovered by scanning the raw document header.
-func collectPrefixes(raw []byte) map[string]string {
-	prefixes := map[string]string{
-		xmlNS: "xml",
-	}
-	header := raw
-	if len(header) > 8192 {
-		header = header[:8192]
-	}
-	for _, m := range xmlnsRe.FindAllSubmatch(header, -1) {
-		prefixes[string(m[2])] = string(m[1])
-	}
-	return prefixes
-}
+// encoding/xml retains namespace declarations as attributes but expands
+// element and attribute names to URIs. Keep every declaration in its original
+// scope. Word also looks up prefixes in values (mc:Ignorable, Requires, etc.).
+type namespaces []xml.Attr
 
-var xmlnsRe = regexp.MustCompile(`xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*"([^"]+)"`)
-
-func prefixFor(space string, prefixes map[string]string) (string, error) {
-	if space == "" {
-		return "", nil
+func (ns namespaces) qualified(name xml.Name, attr bool) (string, error) {
+	switch name.Space {
+	case "":
+		return name.Local, nil
+	case "xml", xmlNS:
+		return "xml:" + name.Local, nil
+	case "xmlns":
+		return "xmlns:" + name.Local, nil
 	}
-	if p, ok := prefixes[space]; ok {
-		return p, nil
-	}
-	if space == wordNS {
-		return "w", nil
-	}
-	return "", fmt.Errorf("unknown namespace %q", space)
-}
-
-// serialize writes the DOM back to XML, restoring the XML declaration
-// and re-declaring every namespace used in the tree. (encoding/xml
-// consumes xmlns declarations during parsing, so the originals cannot
-// be carried over; re-declaring on the root is equivalent.)
-func serialize(root *node, prefixes map[string]string) []byte {
-	used := collectSpaces(root)
-	var decls []xml.Attr
-	for space := range used {
-		p, err := prefixFor(space, prefixes)
-		if err != nil || p == "" {
+	for i := len(ns) - 1; i >= 0; i-- {
+		d := ns[i]
+		if d.Value != name.Space {
 			continue
 		}
-		decls = append(decls, xml.Attr{
-			Name:  xml.Name{Space: "xmlns", Local: p},
-			Value: space,
-		})
+		if slices.ContainsFunc(ns[i+1:], func(other xml.Attr) bool { return other.Name == d.Name }) {
+			continue // a closer declaration rebound this prefix
+		}
+		if d.Name.Space == "xmlns" {
+			return d.Name.Local + ":" + name.Local, nil
+		}
+		if !attr { // default namespaces never apply to attributes
+			return name.Local, nil
+		}
 	}
-	sort.Slice(decls, func(i, j int) bool { return decls[i].Name.Local < decls[j].Name.Local })
+	return "", fmt.Errorf("no namespace binding for %v", name)
+}
+
+func serialize(root *node) ([]byte, error) {
+	// A newly added revision or link may need a prefixed attribute even
+	// when the source used a default namespace or only local declarations.
+	for _, binding := range []xml.Attr{
+		{Name: xml.Name{Space: "xmlns", Local: "w"}, Value: wordNS},
+		{Name: xml.Name{Space: "xmlns", Local: "r"}, Value: relNS},
+	} {
+		if !slices.ContainsFunc(root.attrs, func(a xml.Attr) bool {
+			return a.Name == binding.Name || a.Name.Space == "xmlns" && a.Value == binding.Value
+		}) {
+			root.attrs = append(root.attrs, binding)
+		}
+	}
 
 	var b bytes.Buffer
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
-	writeNode(&b, root, prefixes, decls)
-	return b.Bytes()
+	if err := writeNode(&b, root, nil); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
-// collectSpaces gathers the namespace URLs used by elements and
-// attributes anywhere in the tree.
-func collectSpaces(n *node) map[string]bool {
-	used := map[string]bool{}
-	var walk func(*node)
-	walk = func(n *node) {
-		if n.name.Space != "" {
-			used[n.name.Space] = true
-		}
-		for _, a := range n.attrs {
-			if a.Name.Space != "" && a.Name.Space != "xmlns" {
-				used[a.Name.Space] = true
-			}
-		}
-		for _, c := range n.children {
-			walk(c)
+func writeNode(b *bytes.Buffer, n *node, ns namespaces) error {
+	for _, a := range n.attrs {
+		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+			ns = append(ns, a)
 		}
 	}
-	walk(n)
-	return used
-}
-
-func writeNode(b *bytes.Buffer, n *node, prefixes map[string]string, decls []xml.Attr) {
-	p, err := prefixFor(n.name.Space, prefixes)
+	name, err := ns.qualified(n.name, false)
 	if err != nil {
-		// Fall back to the word prefix rather than failing the whole
-		// render over an exotic namespace.
-		p = "w"
+		return err
 	}
-	name := n.name.Local
-	if p != "" {
-		name = p + ":" + n.name.Local
-	}
-
 	b.WriteByte('<')
 	b.WriteString(name)
-	// The root carries the namespace declarations.
-	if decls != nil {
-		for _, a := range decls {
-			b.WriteByte(' ')
-			b.WriteString("xmlns")
-			if a.Name.Local != "" {
-				b.WriteByte(':')
-				b.WriteString(a.Name.Local)
-			}
-			b.WriteString(`="`)
-			xml.EscapeText(b, []byte(a.Value))
-			b.WriteByte('"')
-		}
-		decls = nil
-	}
 	for _, a := range n.attrs {
-		ap, err := prefixFor(a.Name.Space, prefixes)
+		key, err := ns.qualified(a.Name, true)
 		if err != nil {
-			ap = ""
-		}
-		aname := a.Name.Local
-		if ap != "" {
-			aname = ap + ":" + a.Name.Local
+			return err
 		}
 		b.WriteByte(' ')
-		b.WriteString(aname)
+		b.WriteString(key)
 		b.WriteString(`="`)
 		xml.EscapeText(b, []byte(a.Value))
 		b.WriteByte('"')
 	}
-
-	if len(n.children) == 0 {
-		b.WriteByte('>')
-		xml.EscapeText(b, []byte(n.text))
-		b.WriteString("</")
-		b.WriteString(name)
-		b.WriteByte('>')
-		return
-	}
-
 	b.WriteByte('>')
+	if len(n.children) == 0 {
+		xml.EscapeText(b, []byte(n.text))
+	}
 	for _, c := range n.children {
-		writeNode(b, c, prefixes, nil)
+		if err := writeNode(b, c, ns); err != nil {
+			return err
+		}
 	}
 	b.WriteString("</")
 	b.WriteString(name)
 	b.WriteByte('>')
-}
-
-// ---------------------------------------------------------------------------
-// Zip output
-// ---------------------------------------------------------------------------
-
-func createZip(outPath string, sources []*zip.File, docXML []byte) error {
-	f, err := os.Create(outPath)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", outPath, err)
-	}
-	defer f.Close()
-
-	out := zip.NewWriter(f)
-	defer out.Close()
-
-	for _, f := range sources {
-		if err := copyZipEntry(out, f); err != nil {
-			return err
-		}
-	}
-
-	hdr := &zip.FileHeader{
-		Name:   "word/document.xml",
-		Method: zip.Deflate,
-	}
-	hdr.Modified = time.Now()
-	w, err := out.CreateHeader(hdr)
-	if err != nil {
-		return err
-	}
-	if _, err := w.Write(docXML); err != nil {
-		return err
-	}
 	return nil
-}
-
-func copyZipEntry(out *zip.Writer, src *zip.File) error {
-	hdr := &zip.FileHeader{
-		Name:   src.Name,
-		Method: src.Method,
-	}
-	hdr.Modified = src.Modified
-	w, err := out.CreateHeader(hdr)
-	if err != nil {
-		return err
-	}
-	r, err := src.Open()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	_, err = io.Copy(w, r)
-	return err
 }

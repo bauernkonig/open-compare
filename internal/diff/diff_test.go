@@ -55,6 +55,25 @@ func TestDissimilarPairStaysSeparate(t *testing.T) {
 	}
 }
 
+func TestUnpairedReplacementsDeleteFirst(t *testing.T) {
+	// Both skips have equal scores before and after the middle edit.
+	// The redline renderer expects deletions before insertions.
+	left := doc("zulu", "pay ten dollars", "last")
+	right := doc("alpha", "pay five dollars", "end")
+	for _, inputs := range [][2]*model.Document{{left, right}, {right, left}} {
+		ops := Compare(inputs[0], inputs[1], StructuralStrategy{}).Ops
+		want := []model.OpKind{model.OpDelete, model.OpInsert, model.OpModify, model.OpDelete, model.OpInsert}
+		if len(ops) != len(want) {
+			t.Fatalf("got %+v, want %v", ops, want)
+		}
+		for i, kind := range want {
+			if ops[i].Kind != kind {
+				t.Fatalf("got %+v, want %v", ops, want)
+			}
+		}
+	}
+}
+
 func TestStructuralDetectsFormatChange(t *testing.T) {
 	mk := func(bold bool) *model.Document {
 		r := model.Run{Text: "Title", Bold: bold}
@@ -70,6 +89,76 @@ func TestStructuralDetectsFormatChange(t *testing.T) {
 	cs = Compare(mk(false), mk(true), TextStrategy{})
 	if cs.Stats.Kept != 1 {
 		t.Fatalf("text engine should ignore formatting, got %+v", cs.Stats)
+	}
+}
+
+func TestReverseComparisonPreservesPairs(t *testing.T) {
+	// A moved definition competes with a stationary one for the only
+	// exact match. Keeping the moved one strands both nearby edits.
+	original := doc("DTC", "notice within ten days", "Effective Date", "escrow amount")
+	revised := doc("notice within five days", "Effective Date", "escrow amount", "DTC")
+	revised.Blocks[2].Runs[0].Bold = true
+	for _, tc := range []struct {
+		name                   string
+		left, right            *model.Document
+		wantKept, wantModified int
+	}{
+		{"moved definition", original, revised, 1, 2},
+		{"equal length alternatives", doc("A", "B"), doc("B", "A"), 1, 0},
+		{"crossed modifications", doc("price ten", "term May"), doc("term June", "price five"), 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forward := Compare(tc.left, tc.right, StructuralStrategy{})
+			reverse := Compare(tc.right, tc.left, StructuralStrategy{})
+			f, r := forward.Stats, reverse.Stats
+			if f.Kept != tc.wantKept || f.Modified != tc.wantModified || f.Modified != r.Modified ||
+				f.Kept != r.Kept || f.Deleted != r.Inserted || f.Inserted != r.Deleted {
+				t.Fatalf("forward %+v, reverse %+v, want %d kept and %d modified each", f, r, tc.wantKept, tc.wantModified)
+			}
+			// Independent insertions and deletions can be listed in either
+			// order. Every two-sided match must identify the same blocks.
+			pairs := make(map[[2]int]model.OpKind)
+			for _, op := range forward.Ops {
+				if op.Left >= 0 && op.Right >= 0 {
+					pairs[[2]int{op.Left, op.Right}] = op.Kind
+				}
+			}
+			for _, op := range reverse.Ops {
+				if op.Left >= 0 && op.Right >= 0 {
+					if kind, ok := pairs[[2]int{op.Right, op.Left}]; !ok || kind != op.Kind {
+						t.Fatalf("reverse pair %+v missing from forward pairs %v", op, pairs)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMoveAcrossEditedParagraphs(t *testing.T) {
+	a := doc("deliver cash today", "give notice today", "send documents today", "moved clause")
+	b := doc("new requirement", "moved clause", "deliver cash tomorrow", "give notice tomorrow", "send documents tomorrow")
+	for _, strategy := range Strategies() {
+		for _, reverse := range []bool{false, true} {
+			l, r := a, b
+			if reverse {
+				l, r = r, l
+			}
+			cs := Compare(l, r, strategy)
+			if cs.Stats.Modified != 3 || cs.Stats.Kept != 0 {
+				t.Fatalf("%s reverse=%t: %+v", strategy.Name(), reverse, cs.Ops)
+			}
+			for _, op := range cs.Ops {
+				if op.Kind == model.OpModify && ((!reverse && op.Right != op.Left+2) || (reverse && op.Left != op.Right+2)) {
+					t.Fatalf("incorrect pairing %+v", op)
+				}
+			}
+		}
+	}
+	// A real stationary clause between unrelated edits must remain a keep.
+	l := doc("a red rose", "a white rose", "terms")
+	r := doc("terms", "a blue car", "a white car")
+	if cs := Compare(l, r, TextStrategy{}); cs.Stats.Kept != 1 {
+		t.Fatalf("lost stationary clause: %+v", cs.Ops)
 	}
 }
 
@@ -119,10 +208,94 @@ func TestCrossFormatDowngradesToText(t *testing.T) {
 }
 
 func TestWordSimilarity(t *testing.T) {
-	if s := wordSimilarity("the cat sat", "the cat sat"); s != 1 {
+	score := func(a, b string) float64 {
+		return wordSimilarity(sortedWords(a), sortedWords(b))
+	}
+	if s := score("the cat sat", "the cat sat"); s != 1 {
 		t.Fatalf("identical = %v", s)
 	}
-	if s := wordSimilarity("the cat sat", "dog ran"); s != 0 {
+	if s := score("the cat sat", "dog ran"); s != 0 {
 		t.Fatalf("disjoint = %v", s)
+	}
+	if s := score("fee FEE fee", "Fee fee due"); s != 2.0/3.0 {
+		t.Fatalf("multiset score = %v", s)
+	}
+}
+
+func BenchmarkRewrittenClauses(b *testing.B) {
+	a, z := make([]string, 500), make([]string, 500)
+	for i := range a {
+		a[i] = "Buyer will pay the outstanding amount in thirty days."
+		z[i] = "Buyer shall pay the outstanding amount in sixty days."
+	}
+	left, right := doc(a...), doc(z...)
+	b.ReportAllocs()
+	for b.Loop() {
+		if cs := Compare(left, right, TextStrategy{}); cs.Stats.Modified != len(a) {
+			b.Fatal(cs.Stats)
+		}
+	}
+}
+
+// Applying the edit script in either direction must visit every block
+// exactly once, in order. Only the missing side may have index -1.
+func TestEditScriptOrder(t *testing.T) {
+	large := make([]string, 5001)
+	for i := range large {
+		large[i] = "different"
+	}
+	for _, tc := range []struct {
+		name        string
+		left, right *model.Document
+	}{
+		{"insert only", doc(), doc("a", "b")},
+		{"delete only", doc("a", "b"), doc()},
+		{"modify then delete", doc("buyer pays ten dollars", "seller ships goods"), doc("buyer pays twenty dollars")},
+		{"crossed edits", doc("buyer pays ten dollars", "seller ships goods"), doc("seller ships apples", "buyer pays twenty dollars")},
+		{"middle insertion", doc("one", "two"), doc("one", "new", "two")},
+		{"oversize middle", doc(large...), doc(make([]string, 5000)...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := Compare(tc.left, tc.right, TextStrategy{})
+			l, r := 0, 0
+			for _, op := range cs.Ops {
+				wantL, wantR := l, r
+				if op.Kind == model.OpInsert {
+					wantL = -1
+				} else {
+					l++
+				}
+				if op.Kind == model.OpDelete {
+					wantR = -1
+				} else {
+					r++
+				}
+				if op.Left != wantL || op.Right != wantR {
+					t.Fatalf("op %+v, want indexes (%d,%d)", op, wantL, wantR)
+				}
+			}
+			if l != len(tc.left.Blocks) || r != len(tc.right.Blocks) {
+				t.Fatalf("visited %d/%d blocks", l, r)
+			}
+		})
+	}
+}
+
+func TestUnchangedBlockShare(t *testing.T) {
+	for _, tc := range []struct {
+		left, right *model.Document
+		want        float64
+	}{
+		{doc(), doc(), 1},
+		{doc("one"), doc(), 0},
+		{doc("one"), doc("one", "two"), 2.0 / 3.0},
+		{doc("one", "ten dollars due"), doc("one", "twenty dollars due"), 0.5},
+		{doc("ten dollars due"), doc("twenty dollars due"), 0},
+	} {
+		for _, pair := range [][2]*model.Document{{tc.left, tc.right}, {tc.right, tc.left}} {
+			if got := Compare(pair[0], pair[1], TextStrategy{}).Stats.Similarity; got != tc.want {
+				t.Errorf("unchanged block share = %v, want %v", got, tc.want)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -15,7 +16,8 @@ import (
 // and surfaces the underlying Go error unchanged. No diff, extraction,
 // or rendering logic lives here or in the frontend.
 type App struct {
-	ctx context.Context
+	ctx      context.Context
+	previews service.PreviewSession
 }
 
 // NewApp creates a new App application struct.
@@ -58,17 +60,24 @@ func (a *App) Engines() []string {
 // returns the GUI-facing report. Errors from extract/diff are returned
 // as-is so the UI can show the underlying Go error.
 func (a *App) Compare(leftPath, rightPath, engine string) (service.Report, error) {
-	cs, strategy, err := service.Compare(leftPath, rightPath, engine)
-	if err != nil {
-		return service.Report{}, err
-	}
-	return service.ToReport(cs, strategy.Name()), nil
+	return a.previews.Compare(leftPath, rightPath, engine)
 }
 
-// GenerateRedline writes a tracked-changes .docx from the left
-// document. It re-runs the same extract+diff as Compare, so the
-// redline always matches the report the user just saw. Render errors
-// (e.g. non-.docx left document) are returned as-is.
-func (a *App) GenerateRedline(leftPath, rightPath, engine, outPath string) error {
-	return service.GenerateRedline(leftPath, rightPath, engine, outPath)
+// DiscardPreview releases a dismissed report without affecting a later one.
+func (a *App) DiscardPreview(previewID string) {
+	a.previews.Discard(previewID)
+}
+
+// ExportResult distinguishes an invalidated preview from a retryable
+// save error without parsing user-facing error strings in the frontend.
+type ExportResult struct {
+	StaleReason string `json:"staleReason"`
+}
+
+func (a *App) GenerateRedline(previewID, outPath string) (ExportResult, error) {
+	err := a.previews.Export(previewID, outPath)
+	if errors.Is(err, service.ErrStalePreview) {
+		return ExportResult{StaleReason: err.Error()}, nil
+	}
+	return ExportResult{}, err
 }

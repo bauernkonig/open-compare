@@ -23,10 +23,18 @@ jobs:
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "Unformatted:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
+      - name: Install PDF extractor for integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
       # testdata/ is gitignored and tests skip silently without fixtures.
       # Generate first, or CI passes vacuously.
       - run: go run ./cmd/genfixtures
       - run: go test ./...
+      - name: Check all 500 agreement edits in both engines and directions
+        run: |
+          go build -o bin/opencompare ./cmd/opencompare
+          python3 -B qa/edgar-purchase/verify.py bin/opencompare
 
   gui:
     name: gui (wails, macOS arm64)
@@ -54,6 +62,8 @@ jobs:
       # rebuilds it itself).
       - name: Build frontend (creates frontend/dist for embed)
         run: cd frontend && npm run build
+      - name: Desktop preview and export tests
+        run: go test -tags wails .
       - name: Wails build (CGO enabled, wails build tag)
         env:
           CGO_ENABLED: "1"

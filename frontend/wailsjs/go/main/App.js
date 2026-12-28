@@ -6,12 +6,16 @@ export function Compare(arg1, arg2, arg3) {
   return window['go']['main']['App']['Compare'](arg1, arg2, arg3);
 }
 
+export function DiscardPreview(arg1) {
+  return window['go']['main']['App']['DiscardPreview'](arg1);
+}
+
 export function Engines() {
   return window['go']['main']['App']['Engines']();
 }
 
-export function GenerateRedline(arg1, arg2, arg3, arg4) {
-  return window['go']['main']['App']['GenerateRedline'](arg1, arg2, arg3, arg4);
+export function GenerateRedline(arg1, arg2) {
+  return window['go']['main']['App']['GenerateRedline'](arg1, arg2);
 }
 
 export function PickDocument() {

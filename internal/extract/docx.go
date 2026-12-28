@@ -36,18 +36,29 @@ const (
 // ExtractDocx parses a .docx / .docm file using the standard library
 // only: unzip, then walk word/document.xml.
 //
-// v1 scope: top-level paragraphs and tables. Paragraphs nested inside
-// tables are not extracted as separate blocks; a table is one opaque
-// block whose text is the concatenation of all of its w:t nodes.
+// A table is one report block. Retain each paragraph within its cell
+// for structural comparison, review and tracked changes.
 func ExtractDocx(path string) (*model.Document, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer zr.Close()
+	return ReadDocx(path, &zr.Reader)
+}
 
+// ReadDocx reads the supplied package without reopening its path.
+func ReadDocx(path string, zr *zip.Reader) (*model.Document, error) {
+	var err error
 	var docXML []byte
+	var links map[string]string
 	for _, f := range zr.File {
+		if f.Name == "word/_rels/document.xml.rels" {
+			links, err = hyperlinkTargets(f)
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", f.Name, err)
+			}
+		}
 		if f.Name == "word/document.xml" {
 			rc, err := f.Open()
 			if err != nil {
@@ -58,7 +69,6 @@ func ExtractDocx(path string) (*model.Document, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read word/document.xml: %w", err)
 			}
-			break
 		}
 	}
 	if docXML == nil {
@@ -76,26 +86,34 @@ func ExtractDocx(path string) (*model.Document, error) {
 	}
 
 	doc := &model.Document{Path: path, Format: "docx"}
-	elemIndex := 0
-	for _, child := range docRoot.Body.Children {
-		switch child.XMLName.Local {
-		case elP:
-			blk := parseParagraph(child)
-			blk.ElemIndex = elemIndex
-			doc.Blocks = append(doc.Blocks, blk)
-			elemIndex++
-		case elTbl:
-			blk := model.Block{
-				Kind:      model.BlockTable,
-				Text:      collectText(child),
-				ElemIndex: elemIndex,
-			}
-			doc.Blocks = append(doc.Blocks, blk)
-			elemIndex++
-		default:
-			// sectPr and anything else: not a comparable block.
+	if len(links) > 0 {
+		doc.HyperlinkIDs = make(map[string]string)
+		for id, target := range links {
+			doc.HyperlinkIDs[target] = id
 		}
 	}
+	bookmarks := make(map[string]string)
+	walkBlockContent(docRoot.Body.Children, "", false, func(child rawChild, path string, fixed bool) {
+		var blk model.Block
+		switch child.XMLName.Local {
+		case elP:
+			blk = parseParagraph(child, links, bookmarks, false)
+		case "bookmarkStart":
+			bookmarks[attr(child, "id")] = attr(child, "name")
+			return
+		case elTbl:
+			blk = parseTable(child, links, bookmarks)
+			if blk.Table != nil && len(blk.Table.Rows) == 0 {
+				doc.DeletedTables = true
+				return
+			}
+		default:
+			return
+		}
+		blk.Container, blk.Protected = path, fixed
+		blk.ElemIndex = len(doc.Blocks)
+		doc.Blocks = append(doc.Blocks, blk)
+	})
 	return doc, nil
 }
 
@@ -108,14 +126,83 @@ type rawChild struct {
 	Inner    interface{} `xml:",any"`
 }
 
+// Resolve external links locally. No relationship is ever followed.
+func hyperlinkTargets(f *zip.File) (map[string]string, error) {
+	r, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var rels struct {
+		Items []struct {
+			ID     string `xml:"Id,attr"`
+			Type   string `xml:"Type,attr"`
+			Target string `xml:"Target,attr"`
+			Mode   string `xml:"TargetMode,attr"`
+		} `xml:"Relationship"`
+	}
+	if err := xml.NewDecoder(r).Decode(&rels); err != nil {
+		return nil, err
+	}
+	links := make(map[string]string)
+	for _, item := range rels.Items {
+		if strings.HasSuffix(item.Type, "/hyperlink") && item.Mode == "External" {
+			links[item.ID] = item.Target
+		}
+	}
+	return links, nil
+}
+
+func hyperlink(attrs []xml.Attr, links map[string]string) model.Hyperlink {
+	var link model.Hyperlink
+	for _, a := range attrs {
+		switch a.Name.Local {
+		case "anchor":
+			link.Anchor = a.Value
+		case "id":
+			link.Target = links[a.Value]
+			if link.Target == "" {
+				link.UnresolvedID = a.Value
+			}
+		}
+	}
+	return link
+}
+
+func attr(c rawChild, name string) string {
+	for _, a := range c.Attrs {
+		if a.Name.Local == name {
+			return a.Value
+		}
+	}
+	return ""
+}
+
 // parseParagraph converts a w:p element into a model block.
-func parseParagraph(p rawChild) model.Block {
+func parseParagraph(p rawChild, links, bookmarks map[string]string, inCell bool) model.Block {
 	blk := model.Block{Kind: model.BlockParagraph}
 
 	// Paragraph style, if any.
 	for _, c := range p.Children {
 		if c.XMLName.Local == elPPr {
+			if inCell {
+				blk.Properties = append(blk.Properties, wordProperty(c))
+			}
 			for _, pc := range c.Children {
+				// Safe direct layout for preview and genuinely new paragraphs.
+				// Moved paragraphs reuse their original pPr, including numbering.
+				if !inCell {
+					switch pc.XMLName.Local {
+					case "keepNext", "keepLines", "pageBreakBefore", "widowControl", "pBdr", "shd", "tabs",
+						"bidi", "spacing", "ind", "contextualSpacing", "jc", "outlineLvl":
+						if prop := wordProperty(pc); prop.Name != "" {
+							if len(blk.Properties) == 0 {
+								blk.Properties = []model.WordProperty{{Name: elPPr}}
+							}
+							blk.Properties[0].Children = append(blk.Properties[0].Children, prop)
+						}
+					}
+				}
 				if pc.XMLName.Local == elPStyle {
 					for _, a := range pc.Attrs {
 						if a.Name.Local == "val" {
@@ -127,24 +214,111 @@ func parseParagraph(p rawChild) model.Block {
 		}
 	}
 
-	// Runs. Runs inside w:del are excluded (already-deleted text);
-	// runs inside w:ins are included (they are current content).
-	var walk func(node rawChild, inDel bool)
-	walk = func(node rawChild, inDel bool) {
-		for _, c := range node.Children {
-			switch c.XMLName.Local {
-			case elDel:
-				walk(c, true)
-			case elIns:
-				walk(c, inDel)
-			case elR:
-				if !inDel {
-					blk.Runs = append(blk.Runs, parseRun(c))
+	// Record zero-width controls separately from visible runs. Keep the
+	// result of a field in the text model, never the field instruction.
+	mark := func(kind, value string, child int) {
+		blk.Inline = append(blk.Inline, model.Inline{Kind: kind, Value: value, At: len(blk.Runs), Child: child})
+	}
+	protect := func(c rawChild) {
+		if blk.Unsupported == "" {
+			blk.Unsupported = c.XMLName.Local
+		}
+	}
+	var walk func(rawChild, model.Hyperlink, int)
+	walk = func(c rawChild, link model.Hyperlink, child int) {
+		switch c.XMLName.Local {
+		case "bookmarkStart":
+			name := attr(c, "name")
+			bookmarks[attr(c, "id")] = name
+			mark("bookmarkStart", name, child)
+		case "bookmarkEnd":
+			mark("bookmarkEnd", bookmarks[attr(c, "id")], child)
+		case "fldSimple":
+			i := len(blk.Inline)
+			mark("fldSimple", attr(c, "instr"), child)
+			for _, item := range c.Children {
+				walk(item, link, -1)
+			}
+			blk.Inline[i].Count = len(blk.Runs) - blk.Inline[i].At
+		case "sdt":
+			kind, definition := controlDefinition(c)
+			i := len(blk.Inline)
+			mark(kind, definition, child)
+			contents := 0
+			for _, item := range c.Children {
+				if item.XMLName.Local == "sdtContent" {
+					contents++
+					for index, content := range item.Children {
+						walk(content, link, index)
+					}
 				}
+			}
+			if contents != 1 {
+				protect(c)
+			}
+			blk.Inline[i].Count = len(blk.Runs) - blk.Inline[i].At
+			mark("sdtEnd", "", 0)
+		case elIns, "moveTo", "hyperlink", "smartTag", "customXml":
+			if c.XMLName.Local == "hyperlink" {
+				link = hyperlink(c.Attrs, links)
+			} else if c.XMLName.Local != elIns && c.XMLName.Local != "moveTo" {
+				protect(c)
+			}
+			for _, item := range c.Children {
+				walk(item, link, -1)
+			}
+		case elR:
+			controls := len(blk.Inline)
+			for _, item := range c.Children {
+				switch item.XMLName.Local {
+				case "fldChar":
+					mark("fldChar", attr(item, "fldCharType"), child)
+				case "instrText":
+					mark("instrText", item.Content, child)
+				case elRPr, elT, "tab", "cr", "lastRenderedPageBreak":
+				case "br":
+					if !lineBreak(item) {
+						protect(item)
+					}
+				default:
+					protect(item)
+					if hasInlineControl(item) {
+						mark("nested", item.XMLName.Local, -1)
+					}
+				}
+			}
+			run := parseRun(c)
+			if len(blk.Inline) > controls {
+				// A run mixing visible text and controls cannot be
+				// copied as a zero-width XML boundary.
+				if len(blk.Inline) > controls+1 || run.Text != "" {
+					blk.Inline[controls].Child = -1
+				}
+				if run.Text == "" {
+					return
+				}
+			}
+			run.Link = link
+			blk.Runs = append(blk.Runs, run)
+		case elDel, "proofErr", "moveFrom", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd":
+			// Pre-existing deletions and proofing hints have no current text.
+		default:
+			protect(c)
+			// Unsupported containers can also hold live fields or bookmarks.
+			// Prevent a paragraph rebuild from silently discarding them.
+			if hasInlineControl(c) {
+				mark("nested", c.XMLName.Local, -1)
 			}
 		}
 	}
-	walk(p, false)
+	child := 0
+	for _, c := range p.Children {
+		if c.XMLName.Local == elPPr {
+			continue
+		}
+		walk(c, model.Hyperlink{}, child)
+		child++
+	}
 
 	var b strings.Builder
 	for _, r := range blk.Runs {
@@ -154,6 +328,24 @@ func parseParagraph(p rawChild) model.Block {
 	return blk
 }
 
+func hasInlineControl(c rawChild) bool {
+	switch c.XMLName.Local {
+	case "bookmarkStart", "bookmarkEnd", "fldSimple", "fldChar", "instrText", "sdt":
+		return true
+	}
+	for _, item := range c.Children {
+		if hasInlineControl(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func lineBreak(c rawChild) bool {
+	kind := attr(c, "type")
+	return (kind == "" || kind == "textWrapping") && attr(c, "clear") == ""
+}
+
 // parseRun converts a w:r element into a model.Run.
 func parseRun(r rawChild) model.Run {
 	var run model.Run
@@ -161,6 +353,14 @@ func parseRun(r rawChild) model.Run {
 		switch c.XMLName.Local {
 		case elT:
 			run.Text += c.Content
+		case "tab":
+			run.Text += "\t"
+		case "cr":
+			run.Text += "\n"
+		case "br":
+			if lineBreak(c) {
+				run.Text += "\n"
+			}
 		case elRPr:
 			applyRPr(&run, c)
 		}
@@ -171,6 +371,12 @@ func parseRun(r rawChild) model.Run {
 func applyRPr(run *model.Run, rPr rawChild) {
 	for _, c := range rPr.Children {
 		switch c.XMLName.Local {
+		case "rStyle":
+			for _, a := range c.Attrs {
+				if a.Name.Local == "val" {
+					run.Style = a.Value
+				}
+			}
 		case elB:
 			run.Bold = !isOff(c.Attrs)
 		case elI:
@@ -211,22 +417,4 @@ func isOff(attrs []xml.Attr) bool {
 		}
 	}
 	return false
-}
-
-// collectText concatenates all text descendants of an element, used
-// for opaque blocks like tables.
-func collectText(node rawChild) string {
-	var b strings.Builder
-	collectTextInto(&b, node)
-	return b.String()
-}
-
-func collectTextInto(b *strings.Builder, node rawChild) {
-	for _, c := range node.Children {
-		if c.XMLName.Local == elT {
-			b.WriteString(c.Content)
-		} else {
-			collectTextInto(b, c)
-		}
-	}
 }
